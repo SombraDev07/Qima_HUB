@@ -1,6 +1,6 @@
 // Peças comuns do sistema Solicitações: formulário, detalhe do pedido e conversa.
 import { useEffect, useRef, useState } from 'react';
-import { Paperclip, Download, Plus, Trash2, Send, RefreshCw, ClipboardPaste, FileSpreadsheet, MessageSquare } from 'lucide-react';
+import { Paperclip, Download, Plus, Trash2, Send, RefreshCw, ClipboardPaste, FileSpreadsheet, MessageSquare, Database, AlertTriangle } from 'lucide-react';
 import { Button, Empty, Field, Modal, fmtDate, fmtDateTime, norm, useConfirm, useToast } from '@hub';
 
 export const TONS = { pendente: 'amarelo', analise: 'azul', correcao: 'laranja', feito: 'verde', cancelado: 'cinza' };
@@ -231,7 +231,7 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
               const dicaCidade = foraBase.cidade ? `Cidade não encontrada na base para este CNPJ/CPF (na base: ${(fb.cidades || r?.cidades_doc || []).join(', ')})` : undefined;
               return (
                 <tr key={l.k} className={foraBase.doc || foraBase.cidade ? 'sl-tr-fora' : r?.menor ? 'sl-tr-menor' : ''}>
-                  <td className="muted small">{i + 1}{(foraBase.doc || foraBase.cidade) && <span className="sl-tag-base sl-vermelho" title={dicaDoc || dicaCidade}>fora da base</span>}{r?.mesma_data_base && <span className="sl-tag-base" title="Esta data já está na base de acumulados">já na base</span>}</td>
+                  <td className="muted small sl-acum-n">{i + 1}{(foraBase.doc || foraBase.cidade) && <span className="sl-tag-base sl-vermelho" title={dicaDoc || dicaCidade}><AlertTriangle size={13} /></span>}{r?.mesma_data_base && <span className="sl-tag-base" title="Esta data já está na base de acumulados"><Database size={13} /></span>}</td>
                   <td><input type="date" className={cls('data')} value={l.data} onChange={(e) => set(i, 'data', e.target.value)} /></td>
                   <td><input className={cls('doc')} title={dicaDoc} value={l.doc} onChange={(e) => mudarDoc(i, e.target.value)} placeholder="CPF ou CNPJ" inputMode="numeric" /></td>
                   <td>
@@ -444,13 +444,13 @@ export function FormPedido({ api, cfg, pedido, onSalvo, onCancelar }) {
                   {planilha.lendo && <p className="small muted sl-m0">Lendo a planilha…</p>}
                   {planilha.erros.length > 0 && <div className="sl-falta">{planilha.erros.join(' ')}</div>}
                 </Field>
-                {linhasQ && <>
+                {linhasQ && <div className="sl-acum-largo">
                   <div className="sl-label">Acumulado — {linhasQ.filter((l) => !acumEmBranco(l)).length} linha(s)</div>
                   {conf.carga === null && <p className="small muted sl-m0">A Central ainda não carregou a base de acumulados: por enquanto só a sequência entre as datas da tabela é conferida.</p>}
                   {conf.carga && <p className="small muted sl-m0">Conferido com a base de acumulados de {fmtDateTime(conf.carga.created_at)}
 .</p>}
                   <TabelaAcumulado api={api} linhas={linhasQ} setLinhas={setLinhasQ} conf={conf.res} temBase={!!conf.carga} />
-                </>}
+                </div>}
               </>
             )
             : <Field label="Anexo (Excel)"><Anexo atual={pedido?.anexo} novo={novoAnexo} setNovo={setNovoAnexo} /></Field>)}

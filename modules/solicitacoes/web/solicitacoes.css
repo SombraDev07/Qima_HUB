@@ -34,7 +34,7 @@
 
 /* formulário */
 .sl-form-wrap, .sl-ver-wrap { display: grid; place-items: start center; }
-.sl-form, .sl-ver { width: min(1040px, 100%); padding: 0; overflow: hidden; }
+.sl-form, .sl-ver { width: min(1040px, 100%); padding: 0; overflow: hidden; transition: width .2s ease; }
 .sl-form-head { font-size: 20px; font-weight: 700; padding: 16px 22px; border-bottom: 1px solid var(--line); color: #0c303e; }
 .sl-form-body { padding: 16px 22px 24px; }
 .sl-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: #eef1f3; border-radius: 10px; padding: 4px; margin: 4px 0 12px; }
@@ -62,9 +62,19 @@
 .sl-table tfoot td { background: #f4f6f8; }
 .sl-table-ver td { font-size: 13px; padding: 7px 10px; }
 .sl-invalido { border-color: #e5484d !important; background: #fff5f5; }
-.sl-table-acum td input { min-width: 100px; }
-.sl-table-acum td input.sl-acum-nome { min-width: 220px; }
-.sl-table-acum td input[inputmode="numeric"] { min-width: 165px; }
+
+/* Acumulado aberto: o cartão inteiro alarga para a tabela caber, tudo dentro das mesmas bordas */
+.sl-form:has(.sl-acum-largo) { width: min(1400px, 100%); }
+.sl-acum-largo { display: grid; gap: 6px; }
+.sl-table-acum td input { min-width: 96px; }
+.sl-table-acum td input[type="date"] { min-width: 122px; }
+.sl-table-acum td:nth-child(4) input { min-width: 130px; }
+.sl-table-acum td input.sl-acum-nome { min-width: 140px; }
+.sl-table-acum td input[inputmode="numeric"] { min-width: 140px; }
+.sl-table-acum td input[inputmode="decimal"] { min-width: 96px; }
+.sl-table-acum td, .sl-table-acum th { padding-left: 4px; padding-right: 4px; }
+.sl-table-acum td.sl-acum-n { white-space: nowrap; width: 1%; }
+.sl-table-acum td.sl-acum-n .sl-tag-base { display: inline-flex; vertical-align: -2px; margin-left: 4px; }
 .sl-vermelho { color: #b42318; }
 .sl-x { background: none; border: none; color: #b42318; cursor: pointer; padding: 6px; border-radius: 6px; }
 .sl-x:hover { background: #fdebe6; }
