@@ -138,23 +138,20 @@ function docColado(v) {
   else if (d.length > 11 && d.length < 14 && docValido(d.padStart(14, '0'))) d = d.padStart(14, '0');
   return mascaraDoc(d);
 }
-const dec2 = (n) => (n === null || n === undefined || n === '' ? '' : Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-/** "1.234,54", "1234,54", "1234.54", "1,234.54" → número (ou null se vazio / NaN se não der) */
-function decimal(s) {
-  let t = String(s ?? '').trim().replace(/\s/g, '');
+/** Número no formato brasileiro, sem casas decimais (10.234). Valor da base que não seja inteiro aparece como é. */
+const acumBr = (n) => (n === null || n === undefined || n === '' ? '' : Number(n).toLocaleString('pt-BR', { maximumFractionDigits: Number.isInteger(Number(n)) ? 0 : 2 }));
+/** Valor do acumulado: só inteiro, ponto só como milhar ("1234", "1.234", "1.234,00") → número; vazio → null; o resto → NaN. */
+function inteiroBr(s) {
+  const t = String(s ?? '').trim().replace(/\s/g, '');
   if (!t) return null;
-  if (!/^\d[\d.,]*$/.test(t)) return NaN;
-  const v = t.lastIndexOf(','); const p = t.lastIndexOf('.');
-  if (v >= 0 && p >= 0) t = v > p ? t.replace(/\./g, '').replace(',', '.') : t.replace(/,/g, '');
-  else if (v >= 0) t = (t.match(/,/g).length > 1 ? t.replace(/,/g, '') : t.replace(',', '.'));
-  else if (p >= 0 && (t.match(/\./g).length > 1 || t.length - p - 1 === 3)) t = t.replace(/\./g, '');
-  return Number(t);
+  const m = /^(\d+|\d{1,3}(?:\.\d{3})+)(?:[.,]0+)?$/.exec(t);
+  return m ? Number(m[1].replace(/\./g, '')) : NaN;
 }
 const acumVazia = (data = '') => ({ k: Math.random().toString(36).slice(2), data, doc: '', cidade: '', nome: '', positive: '', declared: '', negative: '', participant: '' });
 const acumDaPlanilha = (l) => ({ ...acumVazia(), data: l.data || '', doc: mascaraDoc(l.doc), cidade: l.cidade || '', nome: l.nome || '',
-  ...Object.fromEntries(ACUM_VALORES.map(([k]) => [k, dec2(l[k])])) });
+  ...Object.fromEntries(ACUM_VALORES.map(([k]) => [k, acumBr(l[k])])) });
 const docOk = (v) => { const d = so(v); return (d.length === 11 || d.length === 14) && docValido(d); };
-const valorOk = (v) => { const n = decimal(v); return n !== null && Number.isFinite(n) && n >= 0; };
+const valorOk = (v) => { const n = inteiroBr(v); return n !== null && Number.isFinite(n) && n >= 0; };
 /** Células com problema numa linha: { data, doc, cidade, positive… } */
 const problemasAcum = (l) => ({ data: !!problemaData(l.data), doc: !docOk(l.doc), cidade: !String(l.cidade).trim(), ...Object.fromEntries(ACUM_VALORES.map(([k]) => [k, !valorOk(l[k])])) });
 const acumEmBranco = (l) => ['data', 'doc', 'cidade', 'nome', ...ACUM_VALORES.map(([k]) => k)].every((k) => !String(l[k] ?? '').trim());
@@ -165,15 +162,15 @@ const dBrA = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice
 function dicaVermelho(r, k) {
   if (!r) return '';
   const t = [];
-  if (k in (r.menor_base || {})) t.push(`Menor que a base em ${dBrA(r.base_anterior.data)} (${dec2(r.menor_base[k])})`);
-  else if (k in (r.menor_planilha || {})) t.push(`Menor que a linha ${r.planilha_anterior.i + 1} (${dBrA(r.planilha_anterior.data)}: ${dec2(r.menor_planilha[k])})`);
-  if (k in (r.maior_base || {})) t.push(`Maior que a base em ${dBrA(r.base_posterior.data)} (${dec2(r.maior_base[k])}), a data seguinte`);
+  if (k in (r.menor_base || {})) t.push(`Menor que a base em ${dBrA(r.base_anterior.data)} (${acumBr(r.menor_base[k])})`);
+  else if (k in (r.menor_planilha || {})) t.push(`Menor que a linha ${r.planilha_anterior.i + 1} (${dBrA(r.planilha_anterior.data)}: ${acumBr(r.menor_planilha[k])})`);
+  if (k in (r.maior_base || {})) t.push(`Maior que a base em ${dBrA(r.base_posterior.data)} (${acumBr(r.maior_base[k])}), a data seguinte`);
   return t.join(' · ');
 }
 /** Célula em ALERTA: cresceu mais de 3 milhões sobre o último registro da base. */
 function dicaAlerta(r, k, l) {
   if (!r || !(k in (r.salto || {}))) return '';
-  return `Cresceu ${dec2((decimal(l[k]) || 0) - r.salto[k])} sobre a base em ${dBrA(r.base_anterior.data)} (${dec2(r.salto[k])}): confira`;
+  return `Cresceu ${acumBr((inteiroBr(l[k]) || 0) - r.salto[k])} sobre a base em ${dBrA(r.base_anterior.data)} (${acumBr(r.salto[k])}): confira`;
 }
 /**
  * Referência de cada valor (sempre, mesmo quando está tudo certo): o registro anterior (base ou linha da tabela,
@@ -181,31 +178,31 @@ function dicaAlerta(r, k, l) {
  */
 function refValor(r, k, l, linhas) {
   if (!r) return null;
-  const v = decimal(l[k]);
+  const v = inteiroBr(l[k]);
   const dc = (iso) => dBrA(iso).slice(0, 5);
   let ant = r.base_anterior ? { valor: r.base_anterior[k], data: r.base_anterior.data, onde: 'base' } : null;
   const pa = r.planilha_anterior;
   // o piso é o MAIOR entre o anterior da base e a linha anterior da tabela (os dois valem)
-  if (pa) { const x = decimal(linhas[pa.i]?.[k]); if (x !== null && !Number.isNaN(x) && (!ant || x > ant.valor || (x === ant.valor && pa.data > ant.data))) ant = { valor: x, data: pa.data, onde: `linha ${pa.i + 1}` }; }
+  if (pa) { const x = inteiroBr(linhas[pa.i]?.[k]); if (x !== null && !Number.isNaN(x) && (!ant || x > ant.valor || (x === ant.valor && pa.data > ant.data))) ant = { valor: x, data: pa.data, onde: `linha ${pa.i + 1}` }; }
   const pos = r.base_posterior ? { valor: r.base_posterior[k], data: r.base_posterior.data } : null;
   if (!ant && !pos) return { curta: r.sem_base ? '' : 'sem histórico', titulo: r.sem_base ? '' : 'Sem registro na base antes nem depois desta data' };
   const t = [];
-  if (ant) t.push(`Anterior (${ant.onde}, ${dBrA(ant.data)}): ${dec2(ant.valor)}`);
+  if (ant) t.push(`Anterior (${ant.onde}, ${dBrA(ant.data)}): ${acumBr(ant.valor)}`);
   else t.push('Sem registro anterior a esta data');
-  if (pos) t.push(`Seguinte (base, ${dBrA(pos.data)}): ${dec2(pos.valor)}`);
-  t.push(`Aceito: ${ant ? `de ${dec2(ant.valor)}` : 'qualquer valor'}${pos ? ` até ${dec2(pos.valor)}` : ' para cima'}`);
+  if (pos) t.push(`Seguinte (base, ${dBrA(pos.data)}): ${acumBr(pos.valor)}`);
+  t.push(`Aceito: ${ant ? `de ${acumBr(ant.valor)}` : 'qualquer valor'}${pos ? ` até ${acumBr(pos.valor)}` : ' para cima'}`);
   let curta = '';
   let tom = '';
   if (ant && v !== null && !Number.isNaN(v)) {
     const d = v - ant.valor;
-    t.push(`Diferença sobre o anterior: ${d > 0 ? '+' : d < 0 ? '−' : ''}${dec2(Math.abs(d))}`);
-    curta = d > 0 ? `▲ ${dec2(d)} · ${dc(ant.data)}` : d < 0 ? `▼ ${dec2(-d)} · ${dc(ant.data)}` : `= igual a ${dc(ant.data)}`;
+    t.push(`Diferença sobre o anterior: ${d > 0 ? '+' : d < 0 ? '−' : ''}${acumBr(Math.abs(d))}`);
+    curta = d > 0 ? `▲ ${acumBr(d)} · ${dc(ant.data)}` : d < 0 ? `▼ ${acumBr(-d)} · ${dc(ant.data)}` : `= igual a ${dc(ant.data)}`;
     tom = d < 0 ? 'baixo' : d === 0 ? 'igual' : 'alto';
-  } else if (pos) curta = `até ${dec2(pos.valor)} · ${dc(pos.data)}`;
+  } else if (pos) curta = `até ${acumBr(pos.valor)} · ${dc(pos.data)}`;
   return { curta, titulo: t.join('\n'), tom };
 }
 /** Linhas da tabela no formato do envio: [data, doc, cidade, nome, positive, declared, negative, participant] */
-const linhasParaEnvio = (ls, vazioComo = '', semBrancas = false) => (semBrancas ? ls.filter((l) => !acumEmBranco(l)) : ls).map((l) => [l.data, so(l.doc), l.cidade.trim(), l.nome.trim(), ...ACUM_VALORES.map(([k]) => { const n = decimal(l[k]); return n === null || Number.isNaN(n) ? vazioComo : n; })]);
+const linhasParaEnvio = (ls, vazioComo = '', semBrancas = false) => (semBrancas ? ls.filter((l) => !acumEmBranco(l)) : ls).map((l) => [l.data, so(l.doc), l.cidade.trim(), l.nome.trim(), ...ACUM_VALORES.map(([k]) => { const n = inteiroBr(l[k]); return n === null || Number.isNaN(n) ? vazioComo : n; })]);
 
 function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false }) {
   const set = (i, k, v) => setLinhas((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
@@ -279,7 +276,7 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
           if (k === 'data') l.data = dataIso(v.replace(/[.-]/g, '/'));
           else if (k === 'doc') { l.doc = docColado(v); l.colado = true; }
           else if (k === 'cidade' || k === 'nome') { l[k] = v; if (k === 'cidade') l.colado = true; }
-          else l[k] = valorOk(v) ? dec2(decimal(v)) : v;
+          else l[k] = valorOk(v) ? acumBr(inteiroBr(v)) : v;
         });
         n[j] = l;
       });
@@ -317,7 +314,7 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
     const p = (pdrs[so(l.doc)] || []).find((x) => norm(x.cidade) === norm(v));
     return { ...l, cidade: v, nome: p?.nome || l.nome };
   }));
-  const total = (k) => linhas.reduce((s, l) => s + (valorOk(l[k]) ? decimal(l[k]) : 0), 0);
+  const total = (k) => linhas.reduce((s, l) => s + (valorOk(l[k]) ? inteiroBr(l[k]) : 0), 0);
   const comDados = linhas.filter((l) => !acumEmBranco(l)).length;
   return (
     <div className="sl-linhas">
@@ -360,8 +357,8 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
                     const ref = refValor(r, k, l, linhas);
                     const titulo = [dicaVermelho(r, k) || dicaAlerta(r, k, l), ref?.titulo].filter(Boolean).join('\n\n') || undefined;
                     return (
-                      <td key={k} title={titulo}><input className={`num ${cls(k)}`} inputMode="decimal" value={l[k]} placeholder="0,00"
-                        onChange={(e) => set(i, k, e.target.value)} onPaste={colar(i, k)} onBlur={() => { if (valorOk(l[k])) set(i, k, dec2(decimal(l[k]))); }} />
+                      <td key={k} title={titulo}><input className={`num ${cls(k)}`} inputMode="numeric" value={l[k]} placeholder="0"
+                        onChange={(e) => set(i, k, e.target.value.replace(/[^\d.]/g, ''))} onPaste={colar(i, k)} onBlur={() => { if (valorOk(l[k])) set(i, k, acumBr(inteiroBr(l[k]))); }} />
                         {ref?.curta && <div className={`sl-acum-ref ${ref.tom ? `sl-ref-${ref.tom}` : ''}`}>{ref.curta}</div>}</td>
                     );
                   })}
@@ -370,7 +367,7 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
               );
             })}
           </tbody>
-          {comDados > 1 && <tfoot><tr><td colSpan={5} className="small muted">Total ({comDados} linhas)</td>{ACUM_VALORES.map(([k]) => <td key={k} className="num small"><b>{dec2(total(k))}</b></td>)}<td /></tr></tfoot>}
+          {comDados > 1 && <tfoot><tr><td colSpan={5} className="small muted">Total ({comDados} linhas)</td>{ACUM_VALORES.map(([k]) => <td key={k} className="num small"><b>{acumBr(total(k))}</b></td>)}<td /></tr></tfoot>}
         </table>
         {Object.entries(pdrs).map(([d, ps]) => <datalist key={d} id={`sl-cid-${d}`}>{ps.map((p) => <option key={p.cidade} value={p.cidade} />)}</datalist>)}
       </div>

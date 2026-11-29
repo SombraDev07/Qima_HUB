@@ -290,7 +290,7 @@ export default {
         const [data, doc, cidade, , ...vals] = l;
         const d = String(doc ?? '').replace(/\D/g, '').slice(0, 14);
         const v = vals.slice(0, 4);
-        if (!isDate(data) || !d || !String(cidade ?? '').trim() || v.length < 4 || v.some((x) => typeof x !== 'number' || !Number.isFinite(x) || x < 0)) return;
+        if (!isDate(data) || !d || !String(cidade ?? '').trim() || v.length < 4 || v.some((x) => !Number.isInteger(x) || x < 0)) return;
         linhas.push({ i, data, doc: d, cidade: String(cidade).slice(0, 120), ...Object.fromEntries(CAMPOS_ACUM.map(([c], k) => [c, v[k]])) });
       });
       const carga = await ultimaCarga();

@@ -71,26 +71,17 @@ function dataCelula(v) {
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso ? iso : null;
 }
 
-/** Valor: número da célula ou texto "1234", "1234.50", "1234,5", "1.234,50", "1,234.50" → número ≥ 0 (ou NaN). */
+/**
+ * Valor do acumulado: só NÚMERO INTEIRO, no formato brasileiro (ponto só como separador de milhar).
+ * Aceita 1234 · 1.234 · 1.234.567 · e casas decimais zeradas (1234,00 · 1.234,00 · 1234.00). Recusa decimal de verdade
+ * (1234,5 · 10.234,54), sinal e letra → NaN. Célula numérica do Excel: tem que ser inteira.
+ */
 function valorCelula(v) {
-  if (typeof v === 'number') return v;
-  let t = String(v ?? '').trim().replace(/\s/g, '');
+  if (typeof v === 'number') return Number.isInteger(v) ? v : NaN;
+  const t = String(v ?? '').trim().replace(/\s/g, '');
   if (!t) return NaN;
-  if (!/^\d[\d.,]*$/.test(t)) return NaN; // sem sinal, sem letra
-  const virgulas = (t.match(/,/g) || []).length;
-  const pontos = (t.match(/\./g) || []).length;
-  if (virgulas && pontos) {
-    // os dois: o que vem por último é o decimal (1.234,50 · 1,234.50)
-    const dec = t.lastIndexOf(',') > t.lastIndexOf('.') ? ',' : '.';
-    t = t.split(dec === ',' ? '.' : ',').join('').replace(dec, '.');
-  } else if (virgulas) {
-    t = virgulas === 1 ? t.replace(',', '.') : t.replace(/,/g, ''); // 1234,5 · 1,234,567
-  } else if (pontos > 1) {
-    t = t.replace(/\./g, ''); // 1.234.567 (só milhar)
-  }
-  if ((t.match(/\./g) || []).length > 1) return NaN;
-  const n = Number(t);
-  return Number.isFinite(n) ? n : NaN;
+  const m = /^(\d+|\d{1,3}(?:\.\d{3})+)(?:[.,]0+)?$/.exec(t);
+  return m ? Number(m[1].replace(/\./g, '')) : NaN;
 }
 
 const textoCsv = (v) => String(v ?? '').replace(/[\r\n;"]+/g, ' ').replace(/^[=+\-@\t]+/, '').trim();
@@ -141,7 +132,7 @@ export function planilhaQima(tabela, periodo = {}) {
     const v = {};
     for (const [i, k] of [[4, 'positive'], [5, 'declared'], [6, 'negative'], [7, 'participant']]) {
       v[k] = valorCelula(l[i]);
-      if (!Number.isFinite(v[k]) || v[k] < 0) problemas.push(`${QIMA_COLUNAS_PT[i]} inválido (só número, sem sinal)`);
+      if (!Number.isFinite(v[k]) || v[k] < 0) problemas.push(`${QIMA_COLUNAS_PT[i]} inválido (só número inteiro: sem vírgula, ponto só como milhar)`);
       else if (v[k] > VALOR_MAX) problemas.push(`${QIMA_COLUNAS_PT[i]} acima do máximo`);
     }
     // todas as linhas, mesmo com problema, para a tabela da tela (a pessoa corrige ali)
@@ -308,7 +299,7 @@ export function conferirAcumulado(linhas, base, { comBase = true, hoje = hojeBr(
   return linhas.map((l) => res.get(l.i));
 }
 
-const nB = (v) => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const nB = (v) => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: Number.isInteger(Number(v)) ? 0 : 2 });
 /** O que deixa a linha em vermelho (impede o envio). */
 export function fraseVermelho(r, l) {
   const partes = [];
@@ -410,7 +401,7 @@ export function relatorioQima({ planilha, importadas, historico, avisoPrevia = n
   return { gerado_em: new Date().toISOString(), aviso_previa: avisoPrevia, contagem, nao_encontradas: naoEncontradas, pdrs, total_erros: totalErros, total_saltos: totalSaltos, fator_salto: FATOR_SALTO };
 }
 
-const nBr = (v) => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const nBr = (v) => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: Number.isInteger(Number(v)) ? 0 : 2 });
 const dBr = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
 const MINUSCULAS = new Set(['da', 'das', 'de', 'do', 'dos', 'e']);
