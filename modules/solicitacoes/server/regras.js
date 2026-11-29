@@ -43,7 +43,9 @@ export const fmtDoc = (d) => (d?.length === 11 ? d.replace(/(\d{3})(\d{3})(\d{3}
 // A planilha do solicitante segue o modelo do QIMA One, nesta ordem de colunas. O HUB confere e gera o CSV
 // que o "Importar" dos Dados acumulados aceita: UTF-8, separador ";", título na 1ª linha, até 5 MB.
 export const QIMA_COLUNAS = ['Accumulated date', 'CNPJ/CPF', 'City', 'PDR name', 'Positive', 'Declared', 'Negative', 'Participant'];
-const QIMA_TITULO = [/data|date/, /cnpj|cpf|documento/, /cidade|city/, /nome|name|pdr/, /posit/, /declar/, /negat/, /partic/];
+/** Os mesmos nomes, em português (como aparecem na tela). */
+export const QIMA_COLUNAS_PT = ['Data acumulada', 'CNPJ/CPF', 'Cidade', 'Nome do PDR', 'Positiva', 'Declarada', 'Negativa', 'Participante'];
+const QIMA_TITULO = [/data|date/, /cnpj|cpf|documento|tax ?id/, /cidade|city/, /nome|name|pdr/, /posit/, /declar/, /negat/, /partic/];
 const QIMA_MAX_CSV = 5 * 1024 * 1024;
 const QIMA_MAX_LINHAS = 20_000;
 const normal = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
@@ -107,11 +109,16 @@ export function planilhaQima(tabela, periodo = {}) {
 
   // 1ª linha preenchida: o título do modelo (se a 1ª coluna já for uma data, a planilha veio sem título)
   let inicio = 0;
+  let col = [0, 1, 2, 3, 4, 5, 6, 7];
   const titulo = comDados[0].l;
   if (!dataCelula(titulo[0])) {
-    const fora = QIMA_TITULO.map((re, i) => (re.test(normal(titulo[i])) ? null : `${i + 1}ª coluna deveria ser "${QIMA_COLUNAS[i]}"${titulo[i] ? ` (está "${String(titulo[i]).slice(0, 40)}")` : ''}`)).filter(Boolean);
+    // cada coluna pelo nome (Accumulated date / Data acumulada, City / Cidade, Positive / Positiva…), em qualquer ordem
+    const cab = (titulo || []).map(normal);
+    const usadas = new Set();
+    col = QIMA_TITULO.map((re) => { const i = cab.findIndex((h, j) => !usadas.has(j) && re.test(h)); if (i >= 0) usadas.add(i); return i; });
+    const fora = col.map((i, k) => (i >= 0 ? null : `falta a coluna "${QIMA_COLUNAS[k]}" (${QIMA_COLUNAS_PT[k]})`)).filter(Boolean);
     if (fora.length) {
-      return { linhas: [], avisos, csv: null, erros: [`A planilha não segue o modelo do QIMA One. Colunas, nesta ordem: ${QIMA_COLUNAS.join(' · ')}.`, ...fora.slice(0, 3)] };
+      return { linhas: [], avisos, csv: null, erros: [`A planilha não segue o modelo do QIMA One. Colunas: ${QIMA_COLUNAS_PT.join(' · ')} (o título pode estar em inglês ou em português).`, ...fora.slice(0, 4)] };
     }
     inicio = 1;
   }
@@ -120,7 +127,8 @@ export function planilhaQima(tabela, periodo = {}) {
   if (dados.length > QIMA_MAX_LINHAS) return { linhas: [], erros: [`No máximo ${QIMA_MAX_LINHAS.toLocaleString('pt-BR')} linhas por planilha.`], avisos, csv: null };
 
   const linhas = []; const todas = [];
-  for (const { l, n } of dados) {
+  for (const { l: bruta, n } of dados) {
+    const l = col.map((i) => bruta[i]);
     const problemas = [];
     const data = dataCelula(l[0]);
     if (!data) problemas.push('data inválida (use DD/MM/AAAA)');
@@ -133,8 +141,8 @@ export function planilhaQima(tabela, periodo = {}) {
     const v = {};
     for (const [i, k] of [[4, 'positive'], [5, 'declared'], [6, 'negative'], [7, 'participant']]) {
       v[k] = valorCelula(l[i]);
-      if (!Number.isFinite(v[k]) || v[k] < 0) problemas.push(`${QIMA_COLUNAS[i]} inválido (só número, sem sinal)`);
-      else if (v[k] > VALOR_MAX) problemas.push(`${QIMA_COLUNAS[i]} acima do máximo`);
+      if (!Number.isFinite(v[k]) || v[k] < 0) problemas.push(`${QIMA_COLUNAS_PT[i]} inválido (só número, sem sinal)`);
+      else if (v[k] > VALOR_MAX) problemas.push(`${QIMA_COLUNAS_PT[i]} acima do máximo`);
     }
     // todas as linhas, mesmo com problema, para a tabela da tela (a pessoa corrige ali)
     todas.push({ n, data: data || '', doc, cidade, nome: nome || '', ...Object.fromEntries(Object.entries(v).map(([k, x]) => [k, Number.isFinite(x) ? x : null])), problemas });
@@ -173,6 +181,7 @@ const BASE_COLUNAS = {
 const BASE_OBRIGATORIAS = ['data', 'doc', 'cidade', 'positive', 'declared', 'negative', 'participant'];
 export const BASE_MAX_LINHAS = 300_000;
 export const CAMPOS_ACUM = [['positive', 'Positive'], ['declared', 'Declared'], ['negative', 'Negative'], ['participant', 'Participant']];
+const CAMPOS_ACUM_PT = [['positive', 'Positiva'], ['declared', 'Declarada'], ['negative', 'Negativa'], ['participant', 'Participante']];
 export const chavePdr = (doc, cidade) => `${doc}|${normal(cidade)}`;
 
 /** CSV (";", "," ou tab, com aspas) → linhas de células. */
@@ -238,17 +247,27 @@ export function baseDaPlanilha(tabela) {
   return { linhas, ignoradas, exemplos, pdrs: new Set(linhas.map((x) => chavePdr(x.doc, x.cidade))).size };
 }
 
+/** Crescimento acima disto, em qualquer campo, em relação ao último registro da base antes da data: alerta. */
+export const SALTO_ACUM = 3_000_000;
+/** Hoje no horário de Brasília (AAAA-MM-DD). */
+export const hojeBr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+
 /**
  * Confere as linhas do solicitante contra a base e entre elas mesmas.
  * linhas: [{ i, data, doc, cidade, positive, … }] (i = posição na tabela, 0…) · base: Map chavePdr → [{ data, positive, … }] em ordem de data.
- * Para cada linha: o acumulado não pode ser menor que o da última data anterior na base, nem que o da data anterior na própria planilha.
+ * VERMELHO (não envia): data depois de hoje; ano anterior ao atual; valor menor que o do registro anterior (base ou própria
+ *   tabela); valor maior que o do registro seguinte na base. Ex.: base 22/08 = 700 e 26/08 = 900 → 23/08 a 25/08 entre 700 e 900.
+ * FORA DA BASE (CNPJ/CPF ou cidade): aparece em vermelho na tela, mas envia com observação (a Central vê a justificativa).
+ * ALERTA (envia com observação): crescimento acima de SALTO_ACUM sobre o último registro da base.
  */
-export function conferirAcumulado(linhas, base, { comBase = true } = {}) {
+export function conferirAcumulado(linhas, base, { comBase = true, hoje = hojeBr() } = {}) {
   // cidades de cada CNPJ/CPF na base (para dizer se faltou o documento ou só a cidade)
   const cidadesPorDoc = new Map();
   for (const [k, xs] of base) { const doc = k.split('|')[0]; if (!cidadesPorDoc.has(doc)) cidadesPorDoc.set(doc, []); cidadesPorDoc.get(doc).push(xs[0]?.cidade || k.split('|')[1]); }
   const porPdr = new Map();
   for (const l of linhas) { const k = chavePdr(l.doc, l.cidade); if (!porPdr.has(k)) porPdr.set(k, []); porPdr.get(k).push(l); }
+  const vals = (x) => Object.fromEntries(CAMPOS_ACUM.map(([c]) => [c, Number(x[c])]));
+  const ano = Number(hoje.slice(0, 4));
   const res = new Map();
   for (const [k, ls] of porPdr) {
     const doPdr = base.get(k) || [];
@@ -256,35 +275,59 @@ export function conferirAcumulado(linhas, base, { comBase = true } = {}) {
     ordenadas.forEach((l, j) => {
       const semDoc = comBase && !cidadesPorDoc.has(l.doc);
       const r = { i: l.i, sem_base: comBase && !doPdr.length, sem_doc: semDoc, sem_cidade: comBase && !semDoc && !doPdr.length,
-        cidades_doc: comBase && !semDoc && !doPdr.length ? cidadesPorDoc.get(l.doc) : undefined, menor_base: {}, menor_planilha: {}, base_anterior: null, mesma_data_base: false, planilha_anterior: null };
+        cidades_doc: comBase && !semDoc && !doPdr.length ? cidadesPorDoc.get(l.doc) : undefined,
+        data_futura: l.data > hoje, ano_anterior: Number(l.data.slice(0, 4)) < ano,
+        menor_base: {}, maior_base: {}, menor_planilha: {}, salto: {},
+        base_anterior: null, base_posterior: null, planilha_anterior: null, mesma_data_base: doPdr.some((x) => x.data === l.data) };
       const ant = doPdr.filter((x) => x.data < l.data).at(-1);
-      r.mesma_data_base = doPdr.some((x) => x.data === l.data);
+      const pos = doPdr.find((x) => x.data > l.data);
       if (ant) {
-        r.base_anterior = { data: ant.data, ...Object.fromEntries(CAMPOS_ACUM.map(([c]) => [c, Number(ant[c])])) };
-        for (const [c] of CAMPOS_ACUM) if (l[c] < Number(ant[c])) r.menor_base[c] = Number(ant[c]);
+        r.base_anterior = { data: ant.data, ...vals(ant) };
+        for (const [c] of CAMPOS_ACUM) {
+          if (l[c] < Number(ant[c])) r.menor_base[c] = Number(ant[c]);
+          else if (l[c] - Number(ant[c]) > SALTO_ACUM) r.salto[c] = Number(ant[c]);
+        }
+      }
+      if (pos) {
+        r.base_posterior = { data: pos.data, ...vals(pos) };
+        for (const [c] of CAMPOS_ACUM) if (l[c] > Number(pos[c])) r.maior_base[c] = Number(pos[c]);
       }
       const antP = ordenadas.slice(0, j).filter((x) => x.data < l.data).at(-1);
       if (antP) {
         r.planilha_anterior = { i: antP.i, data: antP.data };
         for (const [c] of CAMPOS_ACUM) if (l[c] < antP[c]) r.menor_planilha[c] = antP[c];
       }
-      r.menor = Object.keys(r.menor_base).length > 0 || Object.keys(r.menor_planilha).length > 0;
-      r.precisa_obs = r.menor || r.sem_base; // só vai com observação
+      const tem = (o) => Object.keys(o).length > 0;
+      r.menor = tem(r.menor_base) || tem(r.menor_planilha);
+      r.vermelho = r.data_futura || r.ano_anterior || r.menor || tem(r.maior_base);
+      r.alerta = r.sem_base || tem(r.salto);
+      r.precisa_obs = r.alerta;
       res.set(l.i, r);
     });
   }
   return linhas.map((l) => res.get(l.i));
 }
 
-/** Frase curta de uma linha que precisa de observação: fora da base e/ou valor menor (para o aviso do envio). */
-export function fraseMenor(r, l) {
-  const nB = (v) => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const nB = (v) => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** O que deixa a linha em vermelho (impede o envio). */
+export function fraseVermelho(r, l) {
+  const partes = [];
+  if (r.data_futura) partes.push('data depois de hoje');
+  if (r.ano_anterior) partes.push('ano anterior ao atual');
+  for (const [c, rot] of CAMPOS_ACUM_PT) {
+    if (c in r.menor_base) partes.push(`${rot} ${nB(l[c])} menor que a base em ${dataBr(r.base_anterior.data)} (${nB(r.menor_base[c])})`);
+    else if (c in r.menor_planilha) partes.push(`${rot} ${nB(l[c])} menor que a linha ${r.planilha_anterior.i + 1} (${dataBr(r.planilha_anterior.data)}: ${nB(r.menor_planilha[c])})`);
+    if (c in r.maior_base) partes.push(`${rot} ${nB(l[c])} maior que a base em ${dataBr(r.base_posterior.data)} (${nB(r.maior_base[c])}), data seguinte`);
+  }
+  return `Linha ${l.i + 1} (${dataBr(l.data)}): ${partes.join('; ')}.`;
+}
+/** O que exige observação: fora da base ou crescimento acima de 3 milhões. */
+export function fraseAlerta(r, l) {
   const partes = [];
   if (r.sem_doc) partes.push(`CNPJ/CPF ${fmtDoc(l.doc)} não está na base de acumulados`);
   else if (r.sem_cidade) partes.push(`a cidade "${l.cidade}" não está na base para o CNPJ/CPF ${fmtDoc(l.doc)} (na base: ${r.cidades_doc.join(', ')})`);
-  for (const [c, rot] of CAMPOS_ACUM) {
-    if (c in r.menor_base) partes.push(`${rot} ${nB(l[c])} menor que a base em ${dataBr(r.base_anterior.data)} (${nB(r.menor_base[c])})`);
-    else if (c in r.menor_planilha) partes.push(`${rot} ${nB(l[c])} menor que a linha ${r.planilha_anterior.i + 1} (${dataBr(r.planilha_anterior.data)}: ${nB(r.menor_planilha[c])})`);
+  for (const [c, rot] of CAMPOS_ACUM_PT) {
+    if (c in r.salto) partes.push(`${rot} cresceu ${nB(l[c] - r.salto[c])} sobre a base em ${dataBr(r.base_anterior.data)} (${nB(r.salto[c])} → ${nB(l[c])})`);
   }
   return `Linha ${l.i + 1} (${dataBr(l.data)}): ${partes.join('; ')}.`;
 }

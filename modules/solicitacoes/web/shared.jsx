@@ -118,7 +118,26 @@ function TabelaLinhas({ linhas, setLinhas }) {
 
 // ------------------------------------------------------------------ linhas do Acumulado · Inserção (preenchidas pelo Excel)
 // Mesmas colunas e ordem do modelo do QIMA One. A tabela é o que vale: ao enviar, o HUB gera a planilha a partir dela.
-const ACUM_VALORES = [['positive', 'Positive'], ['declared', 'Declared'], ['negative', 'Negative'], ['participant', 'Participant']];
+const ACUM_VALORES = [['positive', 'Positiva'], ['declared', 'Declarada'], ['negative', 'Negativa'], ['participant', 'Participante']];
+/** Ordem das colunas da tabela (a mesma do modelo do QIMA One): usada para colar do Excel. */
+const ACUM_COLS = ['data', 'doc', 'cidade', 'nome', ...ACUM_VALORES.map(([k]) => k)];
+/** Hoje no horário de Brasília (AAAA-MM-DD). */
+const hojeBr = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+/** Data com problema: em branco, depois de hoje ou de ano anterior ao atual. */
+function problemaData(d) {
+  if (!d) return 'falta';
+  const h = hojeBr();
+  if (d > h) return 'futura';
+  if (d.slice(0, 4) < h.slice(0, 4)) return 'ano';
+  return '';
+}
+/** CPF/CNPJ colado do Excel sem os zeros da frente (célula de número): completa se assim ficar válido. */
+function docColado(v) {
+  let d = so(v);
+  if (d.length > 0 && d.length < 11 && docValido(d.padStart(11, '0'))) d = d.padStart(11, '0');
+  else if (d.length > 11 && d.length < 14 && docValido(d.padStart(14, '0'))) d = d.padStart(14, '0');
+  return mascaraDoc(d);
+}
 const dec2 = (n) => (n === null || n === undefined || n === '' ? '' : Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 /** "1.234,54", "1234,54", "1234.54", "1,234.54" → número (ou null se vazio / NaN se não der) */
 function decimal(s) {
@@ -137,17 +156,24 @@ const acumDaPlanilha = (l) => ({ ...acumVazia(), data: l.data || '', doc: mascar
 const docOk = (v) => { const d = so(v); return (d.length === 11 || d.length === 14) && docValido(d); };
 const valorOk = (v) => { const n = decimal(v); return n !== null && Number.isFinite(n) && n >= 0; };
 /** Células com problema numa linha: { data, doc, cidade, positive… } */
-const problemasAcum = (l) => ({ data: !l.data, doc: !docOk(l.doc), cidade: !String(l.cidade).trim(), ...Object.fromEntries(ACUM_VALORES.map(([k]) => [k, !valorOk(l[k])])) });
+const problemasAcum = (l) => ({ data: !!problemaData(l.data), doc: !docOk(l.doc), cidade: !String(l.cidade).trim(), ...Object.fromEntries(ACUM_VALORES.map(([k]) => [k, !valorOk(l[k])])) });
 const acumEmBranco = (l) => ['data', 'doc', 'cidade', 'nome', ...ACUM_VALORES.map(([k]) => k)].every((k) => !String(l[k] ?? '').trim());
 const linhaAcumOk = (l) => acumEmBranco(l) || !Object.values(problemasAcum(l)).some(Boolean);
 
 const dBrA = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : '');
-/** Texto da célula menor que o anterior (conferência com a base e com a própria tabela). */
-function dicaMenor(r, k) {
+/** Célula em VERMELHO pela conferência: menor que o registro anterior ou maior que o seguinte na base. */
+function dicaVermelho(r, k) {
   if (!r) return '';
-  if (k in r.menor_base) return `Menor que a base em ${dBrA(r.base_anterior.data)} (${dec2(r.menor_base[k])})`;
-  if (k in r.menor_planilha) return `Menor que a linha ${r.planilha_anterior.i + 1} (${dBrA(r.planilha_anterior.data)}: ${dec2(r.menor_planilha[k])})`;
-  return '';
+  const t = [];
+  if (k in (r.menor_base || {})) t.push(`Menor que a base em ${dBrA(r.base_anterior.data)} (${dec2(r.menor_base[k])})`);
+  else if (k in (r.menor_planilha || {})) t.push(`Menor que a linha ${r.planilha_anterior.i + 1} (${dBrA(r.planilha_anterior.data)}: ${dec2(r.menor_planilha[k])})`);
+  if (k in (r.maior_base || {})) t.push(`Maior que a base em ${dBrA(r.base_posterior.data)} (${dec2(r.maior_base[k])}), a data seguinte`);
+  return t.join(' · ');
+}
+/** Célula em ALERTA: cresceu mais de 3 milhões sobre o último registro da base. */
+function dicaAlerta(r, k, l) {
+  if (!r || !(k in (r.salto || {}))) return '';
+  return `Cresceu ${dec2((decimal(l[k]) || 0) - r.salto[k])} sobre a base em ${dBrA(r.base_anterior.data)} (${dec2(r.salto[k])}): confira`;
 }
 /** Linhas da tabela no formato do envio: [data, doc, cidade, nome, positive, declared, negative, participant] */
 const linhasParaEnvio = (ls, vazioComo = '', semBrancas = false) => (semBrancas ? ls.filter((l) => !acumEmBranco(l)) : ls).map((l) => [l.data, so(l.doc), l.cidade.trim(), l.nome.trim(), ...ACUM_VALORES.map(([k]) => { const n = decimal(l[k]); return n === null || Number.isNaN(n) ? vazioComo : n; })]);
@@ -179,11 +205,58 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
       return { ...l, cidade: alvo.cidade, nome: alvo.nome || l.nome };
     }));
   };
-  // CNPJ/CPF vindos do Excel (ou já digitados): busca na base para avisar logo, mesmo com a linha incompleta
+  // CNPJ/CPF vindos do Excel, colados ou já digitados: busca na base (até 200 por vez) para avisar logo, mesmo com a linha incompleta
   useEffect(() => {
     if (!temBase) return;
-    [...new Set(linhas.map((l) => so(l.doc)).filter((d) => docOk(d) && !pdrs[d]))].slice(0, 40).forEach(buscarPdrs);
-  }, [linhas, temBase]);
+    const faltam = [...new Set(linhas.map((l) => so(l.doc)).filter((d) => docOk(d) && !pdrs[d] && !buscando.current.has(d)))].slice(0, 200);
+    if (!faltam.length) return;
+    const p = api.post('/acumulado/pdrs', { docs: faltam }).then((r) => { setPdrs((x) => ({ ...x, ...r.porDoc })); return r.porDoc; }).catch(() => ({}));
+    faltam.forEach((d) => buscando.current.set(d, p.then((m) => m[d] || [])));
+  }, [linhas, temBase, pdrs]);
+  // linhas coladas: quando a base responde, a cidade em branco e o nome do PDR vêm dela (como ao digitar o CNPJ/CPF)
+  useEffect(() => {
+    if (!linhas.some((l) => l.colado)) return;
+    setLinhas((ls) => {
+      let mudou = false;
+      const n = ls.map((l) => {
+        if (!l.colado) return l;
+        const d = so(l.doc); const ps = pdrs[d];
+        if (docOk(d) && !ps) return l; // ainda buscando
+        mudou = true;
+        if (!ps?.length) return { ...l, colado: false };
+        const alvo = l.cidade.trim() ? ps.find((p) => norm(p.cidade) === norm(l.cidade)) : ps[0];
+        return alvo ? { ...l, colado: false, cidade: alvo.cidade, nome: l.nome.trim() || alvo.nome } : { ...l, colado: false };
+      });
+      return mudou ? n : ls;
+    });
+  }, [pdrs, linhas]);
+  /** Colar do Excel: várias linhas e/ou colunas vão uma por célula, a partir da célula onde colou (cria as linhas que faltarem). */
+  const colar = (i, coluna) => (e) => {
+    const t = (e.clipboardData?.getData('text') || '').replace(/\r/g, '').replace(/\n+$/, '');
+    if (!/[\t\n]/.test(t)) return; // um valor só: colagem normal
+    e.preventDefault();
+    let rows = t.split('\n').map((r) => r.split('\t'));
+    if (rows.length > 1 && !/\d/.test(rows[0].join(''))) rows = rows.slice(1); // título copiado junto
+    rows = rows.slice(0, 5000);
+    const c0 = ACUM_COLS.indexOf(coluna);
+    setLinhas((ls) => {
+      const n = [...ls];
+      rows.forEach((cells, a) => {
+        const j = i + a;
+        const l = { ...(n[j] || acumVazia()) };
+        cells.forEach((bruto, b) => {
+          const k = ACUM_COLS[c0 + b]; const v = String(bruto ?? '').trim();
+          if (!k) return;
+          if (k === 'data') l.data = dataIso(v.replace(/[.-]/g, '/'));
+          else if (k === 'doc') { l.doc = docColado(v); l.colado = true; }
+          else if (k === 'cidade' || k === 'nome') { l[k] = v; if (k === 'cidade') l.colado = true; }
+          else l[k] = valorOk(v) ? dec2(decimal(v)) : v;
+        });
+        n[j] = l;
+      });
+      return n;
+    });
+  };
   /** CNPJ/CPF fora da base, ou cidade que não é dele na base (pela busca da tela, antes da linha estar completa). */
   const foraDaBase = (l) => {
     const d = so(l.doc); const ps = pdrs[d];
@@ -194,16 +267,20 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
   };
   /** O que está errado em cada linha, em palavras (para o rodapé da tabela). */
   const avisosLinha = (l, r) => {
-    if (acumEmBranco(l)) return [];
-    const a = []; const d = so(l.doc); const pr = problemasAcum(l); const fb = foraDaBase(l);
-    if (!d) a.push('falta o CNPJ/CPF');
-    else if (pr.doc) a.push(d.length === 11 || d.length === 14 ? `CNPJ/CPF ${l.doc} inválido (confira os dígitos)` : 'CNPJ/CPF incompleto');
-    else if (fb.doc || r?.sem_doc) a.push(`CNPJ/CPF ${l.doc} não encontrado na base de acumulados`);
-    else if (fb.cidade || r?.sem_cidade) a.push(`cidade "${l.cidade.trim()}" não está na base para este CNPJ/CPF (na base: ${(fb.cidades || r?.cidades_doc || []).join(', ')})`);
-    const faltam = [pr.data && 'data', pr.cidade && 'cidade', ...ACUM_VALORES.filter(([k]) => pr[k]).map(([, rot]) => rot)].filter(Boolean);
-    if (faltam.length) a.push(`falta ou está inválido: ${faltam.join(', ')}`);
-    if (r?.menor) a.push('valor menor que o anterior (em laranja; passe o mouse para ver)');
-    return a;
+    if (acumEmBranco(l)) return { v: [], a: [] };
+    const v = []; const a = []; const d = so(l.doc); const pr = problemasAcum(l); const fb = foraDaBase(l);
+    if (!d) v.push('falta o CNPJ/CPF');
+    else if (pr.doc) v.push(d.length === 11 || d.length === 14 ? `CNPJ/CPF ${l.doc} inválido (confira os dígitos)` : 'CNPJ/CPF incompleto');
+    else if (fb.doc || r?.sem_doc) v.push(`CNPJ/CPF ${l.doc} não encontrado na base de acumulados (envia com observação)`);
+    else if (fb.cidade || r?.sem_cidade) v.push(`cidade "${l.cidade.trim()}" não está na base para este CNPJ/CPF (na base: ${(fb.cidades || r?.cidades_doc || []).join(', ')}; envia com observação)`);
+    const pd = problemaData(l.data);
+    if (pd === 'futura') v.push('data depois de hoje');
+    if (pd === 'ano') v.push('ano anterior ao atual');
+    const faltam = [pd === 'falta' && 'data', pr.cidade && 'cidade', ...ACUM_VALORES.filter(([k]) => pr[k]).map(([, rot]) => rot)].filter(Boolean);
+    if (faltam.length) v.push(`falta ou está inválido: ${faltam.join(', ')}`);
+    for (const [k, rot] of ACUM_VALORES) { const t = dicaVermelho(r, k); if (t) v.push(`${rot}: ${t.toLowerCase()}`); }
+    for (const [k, rot] of ACUM_VALORES) { const t = dicaAlerta(r, k, l); if (t) a.push(`${rot}: ${t.toLowerCase()}`); }
+    return { v, a };
   };
   /** Troca de cidade: se for de outro PDR do mesmo CNPJ/CPF na base, traz o nome dele. */
   const mudarCidade = (i, v) => setLinhas((ls) => ls.map((l, j) => {
@@ -217,7 +294,7 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
     <div className="sl-linhas">
       <div className="sl-scroll">
         <table className="table sl-table sl-table-acum">
-          <thead><tr><th>#</th><th>Accumulated date</th><th>CNPJ/CPF</th><th>City</th><th>PDR name</th>{ACUM_VALORES.map(([, l]) => <th key={l} className="num">{l}</th>)}<th /></tr></thead>
+          <thead><tr><th>#</th><th>Data acumulada</th><th>CNPJ/CPF</th><th>Cidade</th><th>Nome do PDR</th>{ACUM_VALORES.map(([, l]) => <th key={l} className="num">{l}</th>)}<th /></tr></thead>
           <tbody>
             {linhas.map((l, i) => {
               const pr = acumEmBranco(l) ? {} : problemasAcum(l);
@@ -226,14 +303,17 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
               const cidadeDaLista = ps.find((p) => norm(p.cidade) === norm(l.cidade));
               const fb = foraDaBase(l);
               const foraBase = { doc: r?.sem_doc || fb.doc, cidade: r?.sem_cidade || fb.cidade };
-              const cls = (k) => (pr[k] || foraBase[k] ? 'sl-invalido' : dicaMenor(r, k) ? 'sl-menor' : '');
+              const cls = (k) => (pr[k] || foraBase[k] || dicaVermelho(r, k) ? 'sl-invalido' : dicaAlerta(r, k, l) ? 'sl-alerta-cel' : '');
+              const av = avisosLinha(l, r);
+              const pd = problemaData(l.data);
+              const dicaData = pd === 'futura' ? 'Data depois de hoje' : pd === 'ano' ? 'Ano anterior ao atual' : undefined;
               const dicaDoc = foraBase.doc ? 'CNPJ/CPF não encontrado na base de acumulados' : undefined;
               const dicaCidade = foraBase.cidade ? `Cidade não encontrada na base para este CNPJ/CPF (na base: ${(fb.cidades || r?.cidades_doc || []).join(', ')})` : undefined;
               return (
-                <tr key={l.k} className={foraBase.doc || foraBase.cidade ? 'sl-tr-fora' : r?.menor ? 'sl-tr-menor' : ''}>
+                <tr key={l.k} className={av.v.length ? 'sl-tr-fora' : av.a.length ? 'sl-tr-alerta' : ''}>
                   <td className="muted small sl-acum-n">{i + 1}{(foraBase.doc || foraBase.cidade) && <span className="sl-tag-base sl-vermelho" title={dicaDoc || dicaCidade}><AlertTriangle size={13} /></span>}{r?.mesma_data_base && <span className="sl-tag-base" title="Esta data já está na base de acumulados"><Database size={13} /></span>}</td>
-                  <td><input type="date" className={cls('data')} value={l.data} onChange={(e) => set(i, 'data', e.target.value)} /></td>
-                  <td><input className={cls('doc')} title={dicaDoc} value={l.doc} onChange={(e) => mudarDoc(i, e.target.value)} placeholder="CPF ou CNPJ" inputMode="numeric" /></td>
+                  <td><input type="date" className={cls('data')} title={dicaData} value={l.data} max={hojeBr()} onChange={(e) => set(i, 'data', e.target.value)} onPaste={colar(i, 'data')} /></td>
+                  <td><input className={cls('doc')} title={dicaDoc} value={l.doc} onChange={(e) => mudarDoc(i, e.target.value)} onPaste={colar(i, 'doc')} placeholder="CPF ou CNPJ" inputMode="numeric" /></td>
                   <td>
                     {ps.length > 1 && cidadeDaLista ? (
                       <select className="sl-acum-cidade" value={cidadeDaLista.cidade} title="Este CNPJ/CPF tem PDR em mais de uma cidade na base"
@@ -242,14 +322,14 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
                         <option value="__outra">Outra cidade…</option>
                       </select>
                     ) : (
-                      <input className={cls('cidade')} title={dicaCidade} value={l.cidade} onChange={(e) => mudarCidade(i, e.target.value)} placeholder="Cidade"
+                      <input className={cls('cidade')} title={dicaCidade} value={l.cidade} onChange={(e) => mudarCidade(i, e.target.value)} onPaste={colar(i, 'cidade')} placeholder="Cidade"
                         onFocus={() => { if (docOk(l.doc)) buscarPdrs(so(l.doc)); }} list={ps.length ? `sl-cid-${so(l.doc)}` : undefined} />
                     )}
                   </td>
-                  <td><input className="sl-acum-nome" value={l.nome} onChange={(e) => set(i, 'nome', e.target.value)} placeholder="Nome do PDR" /></td>
+                  <td><input className="sl-acum-nome" value={l.nome} onChange={(e) => set(i, 'nome', e.target.value)} onPaste={colar(i, 'nome')} placeholder="Nome do PDR" /></td>
                   {ACUM_VALORES.map(([k]) => (
-                    <td key={k}><input className={`num ${cls(k)}`} title={dicaMenor(r, k) || undefined} inputMode="decimal" value={l[k]} placeholder="0,00"
-                      onChange={(e) => set(i, k, e.target.value)} onBlur={() => { if (valorOk(l[k])) set(i, k, dec2(decimal(l[k]))); }} /></td>
+                    <td key={k}><input className={`num ${cls(k)}`} title={dicaVermelho(r, k) || dicaAlerta(r, k, l) || undefined} inputMode="decimal" value={l[k]} placeholder="0,00"
+                      onChange={(e) => set(i, k, e.target.value)} onPaste={colar(i, k)} onBlur={() => { if (valorOk(l[k])) set(i, k, dec2(decimal(l[k]))); }} /></td>
                   ))}
                   <td><button type="button" className="sl-x" onClick={() => setLinhas((ls) => ls.filter((_, j) => j !== i))} title="Tirar linha"><Trash2 size={15} /></button></td>
                 </tr>
@@ -264,13 +344,16 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
         <Button type="button" className="btn-sm" onClick={() => setLinhas((ls) => [...ls, { ...acumVazia(ls.at(-1)?.data || ''), doc: ls.at(-1)?.doc || '', cidade: ls.at(-1)?.cidade || '', nome: ls.at(-1)?.nome || '' }])}><Plus size={14} /> Adicionar linha</Button>
       </div>
       {(() => {
-        const lista = linhas.map((l, i) => ({ i, a: avisosLinha(l, conf[i]) })).filter((x) => x.a.length);
-        if (!lista.length) return null;
+        const todas = linhas.map((l, i) => ({ i, ...avisosLinha(l, conf[i]) }));
+        const verm = todas.filter((x) => x.v.length); const alert = todas.filter((x) => x.a.length);
+        if (!verm.length && !alert.length) return null;
         return (
           <ul className="sl-avisos-linhas small">
-            {lista.slice(0, 8).map((x) => <li key={x.i}><b>Linha {x.i + 1}:</b> {x.a.join('; ')}.</li>)}
-            {lista.length > 8 && <li>… e mais {lista.length - 8} linha(s).</li>}
-            <li className="muted">Fora da base ou valor menor: dá para enviar com uma observação. Demais erros: corrija ou tire a linha na lixeira.</li>
+            {verm.slice(0, 8).map((x) => <li key={`v${x.i}`}><b>Linha {x.i + 1}:</b> {x.v.join('; ')}.</li>)}
+            {verm.length > 8 && <li>… e mais {verm.length - 8} linha(s) em vermelho.</li>}
+            {alert.slice(0, 8).map((x) => <li key={`a${x.i}`} className="sl-li-alerta"><b>Linha {x.i + 1} (alerta):</b> {x.a.join('; ')}.</li>)}
+            {alert.length > 8 && <li className="sl-li-alerta">… e mais {alert.length - 8} linha(s) com alerta.</li>}
+            <li className="muted"><b className="sl-vermelho">Vermelho</b>: não envia, corrija ou tire a linha na lixeira; só CNPJ/CPF ou cidade fora da base envia, com observação. <b className="sl-amarelo">Alerta</b>: envia com uma observação.</li>
           </ul>
         );
       })()}
@@ -439,8 +522,8 @@ export function FormPedido({ api, cfg, pedido, onSalvo, onCancelar }) {
               <>
                 <Field label="Planilha (.xlsx, modelo do QIMA One)">
                   <Anexo atual={pedido?.anexo} novo={novoAnexo} setNovo={setNovoAnexo} accept=".xlsx" rotulo="Importar Excel" onEnviado={importarExcel} />
-                  <p className="small muted sl-m0">Colunas, nesta ordem: <b>Accumulated date · CNPJ/CPF · City · PDR name · Positive · Declared · Negative · Participant</b>.
-                    As linhas aparecem na tabela abaixo. Também dá para preencher direto na tabela: ao digitar o CNPJ/CPF, a cidade e o nome do PDR vêm da base.</p>
+                  <p className="small muted sl-m0">Colunas: <b>Data acumulada · CNPJ/CPF · Cidade · Nome do PDR · Positiva · Declarada · Negativa · Participante</b> (o modelo do QIMA One em inglês também serve).
+                    As linhas aparecem na tabela abaixo. Também dá para preencher direto na tabela ou <b>colar do Excel</b> (Ctrl+V numa célula: uma coluna inteira vai uma por linha). Ao digitar o CNPJ/CPF, a cidade e o nome do PDR vêm da base.</p>
                   {planilha.lendo && <p className="small muted sl-m0">Lendo a planilha…</p>}
                   {planilha.erros.length > 0 && <div className="sl-falta">{planilha.erros.join(' ')}</div>}
                 </Field>
@@ -465,10 +548,10 @@ export function FormPedido({ api, cfg, pedido, onSalvo, onCancelar }) {
             <Modal title="Linhas que precisam de observação" onClose={() => setJustificar(null)} wide
               footer={<><Button variant="outline" onClick={() => setJustificar(null)}>Voltar e corrigir</Button>
                 <Button disabled={!justificativa.trim() || busy} onClick={() => { const j = justificativa.trim(); setJustificar(null); enviar(true, j); }}>Enviar com a justificativa</Button></>}>
-              <p className="small sl-m0">Estas linhas estão fora da base de acumulados (CNPJ/CPF ou cidade não encontrados) ou com acumulado menor que o da data anterior:</p>
+              <p className="small sl-m0">Estas linhas estão fora da base de acumulados (CNPJ/CPF ou cidade não encontrados) ou cresceram mais de 3 milhões sobre o último registro da base. A Central vai ver a sua observação:</p>
               <ul className="small sl-lista-menor">{justificar.linhas.map((t) => <li key={t}>{t}</li>)}</ul>
               <Field label="Observação (obrigatória para enviar assim)">
-                <textarea rows={3} value={justificativa} onChange={(e) => setJustificativa(e.target.value)} placeholder="Explique o motivo (ex.: PDR novo, ainda fora da base; correção de lançamento anterior)" autoFocus />
+                <textarea rows={3} value={justificativa} onChange={(e) => setJustificativa(e.target.value)} placeholder="Explique o motivo (ex.: PDR novo, ainda fora da base; volume grande confirmado com o PDR)" autoFocus />
               </Field>
             </Modal>
           )}
@@ -567,7 +650,7 @@ export function DadosPedido({ p, central }) {
           </div>
         </>
       )}
-      {p.justificativa && <><div className="sl-label">Justificativa (fora da base ou acumulado menor que o anterior)</div><div className="sl-texto sl-texto-correcao">{p.justificativa}</div></>}
+      {p.justificativa && <><div className="sl-label">Justificativa (fora da base ou alerta)</div><div className="sl-texto sl-texto-correcao">{p.justificativa}</div></>}
       {p.obs_central && <><div className="sl-label">Observação da central</div><div className={`sl-texto ${p.status === 'correcao' ? 'sl-texto-correcao' : ''}`}>{p.obs_central}</div></>}
     </>
   );

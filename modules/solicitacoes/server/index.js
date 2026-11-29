@@ -10,7 +10,7 @@ import relatorio from './relatorio.js';
 import {
   RuleError, isDate, hoje, txt, esc, codigoPedido, TIPOS, SUBTIPOS, STATUS, EDITAVEIS, tipoLabel, precisaAnexo, lerLinhas, fmtDoc, planilhaQima,
   relatorioQima, textoRelatorio, linhaDoQima, QIMA_COLUNAS,
-  baseDaPlanilha, lerCsvTabela, conferirAcumulado, fraseMenor, chavePdr, CAMPOS_ACUM, BASE_MAX_LINHAS,
+  baseDaPlanilha, lerCsvTabela, conferirAcumulado, fraseVermelho, fraseAlerta, chavePdr, CAMPOS_ACUM, BASE_MAX_LINHAS,
 } from './regras.js';
 
 const vaiParaQima = (tipo, subtipo) => tipo === 'acumulado' && subtipo === 'insercao';
@@ -134,14 +134,18 @@ export default {
         throw new RuleError(`A tabela tem problemas: ${r.erros.slice(0, 8).join(' ')}${r.erros.length > 8 ? ` (+${r.erros.length - 8} linha(s))` : ''}`);
       }
       if (r.avisos.length && !b.confirmar) throw new RuleError(`Aviso: ${r.avisos.join(' ')}`, 409, { avisos: r.avisos });
-      // acumulado menor que o anterior (na base ou na própria tabela): só vai com justificativa
+      // vermelho (data futura / ano anterior / fora da sequência da base) não vai; fora da base ou alerta só vai com justificativa
       const daTabela = r.linhas.map((x) => ({ i: x.n - 2, data: x.data, doc: x.doc, cidade: x.cidade, positive: x.positive, declared: x.declared, negative: x.negative, participant: x.participant }));
       const temBase = !!(await ultimaCarga());
       const conf = conferirAcumulado(daTabela, temBase ? await baseDosDocs(daTabela.map((x) => x.doc)) : new Map(), { comBase: temBase });
-      const menores = daTabela.map((l, k) => (conf[k].precisa_obs ? fraseMenor(conf[k], l) : null)).filter(Boolean);
+      const vermelhas = daTabela.map((l, k) => (conf[k].vermelho ? fraseVermelho(conf[k], l) : null)).filter(Boolean);
+      if (vermelhas.length) {
+        throw new RuleError(`${vermelhas.length} linha(s) em vermelho: corrija ou tire da tabela. ${vermelhas.slice(0, 5).join(' ')}${vermelhas.length > 5 ? ` (+${vermelhas.length - 5})` : ''}`, 400, { vermelho: true, linhas: vermelhas.slice(0, 20) });
+      }
+      const menores = daTabela.map((l, k) => (conf[k].alerta ? fraseAlerta(conf[k], l) : null)).filter(Boolean);
       const justificativa = menores.length ? txt(b.justificativa, 2000) : null;
       if (menores.length && !justificativa) {
-        throw new RuleError(`${menores.length} linha(s) fora da base de acumulados ou com acumulado menor que o anterior. ${menores.slice(0, 5).join(' ')}${menores.length > 5 ? ` (+${menores.length - 5})` : ''}`, 409, { menor: true, linhas: menores.slice(0, 20) });
+        throw new RuleError(`${menores.length} linha(s) fora da base ou com alerta: escreva uma observação. ${menores.slice(0, 5).join(' ')}${menores.length > 5 ? ` (+${menores.length - 5})` : ''}`, 409, { menor: true, alerta: true, linhas: menores.slice(0, 20) });
       }
       const buf = files.xlsx([{ name: 'Acumulado', columns: QIMA_COLUNAS.map((label, i) => ({ label, width: [14, 20, 18, 40, 14, 14, 14, 14][i], ...(i === 0 ? { type: 'date' } : {}) })),
         rows: r.linhas.map((x) => [x.data, fmtDoc(x.doc), x.cidade, x.nome || '', x.positive, x.declared, x.negative, x.participant]) }]);
@@ -259,6 +263,17 @@ export default {
       } catch (e) { erro(res, e); }
     });
     // PDRs de um CNPJ/CPF na base (cidade e nome), para a tabela preencher sozinha
+    r.post('/acumulado/pdrs', sol, limitar({ nome: 'pdrs-lote', max: 60, porDia: 2000 }), ler(async (req) => {
+      const docs = [...new Set((Array.isArray(req.body?.docs) ? req.body.docs : []).slice(0, 200).map((d) => String(d ?? '').replace(/\D/g, '').slice(0, 14)))]
+        .filter((d) => d.length === 11 || d.length === 14);
+      const porDoc = Object.fromEntries(docs.map((d) => [d, []]));
+      if (docs.length) {
+        const ls = await db.all(`SELECT DISTINCT ON (doc, cidade_n) doc, cidade, nome, data FROM solicitacoes_acum_base
+          WHERE doc IN (${docs.map(() => '?').join(', ')}) ORDER BY doc, cidade_n, data DESC`, ...docs);
+        for (const x of ls) if (porDoc[x.doc].length < 50) porDoc[x.doc].push({ cidade: x.cidade, nome: x.nome || '', ultima: String(x.data).slice(0, 10) });
+      }
+      return { porDoc };
+    }));
     r.get('/acumulado/pdrs', sol, limitar({ nome: 'pdrs', max: 120, porDia: 5000 }), ler(async (req) => {
       const doc = String(req.query.doc || '').replace(/\D/g, '').slice(0, 14);
       if (!(doc.length === 11 || doc.length === 14)) return { pdrs: [] };
@@ -375,7 +390,7 @@ export default {
       if (linhas) await gravarLinhas(t, id, linhas);
       if (arquivoId) await ligarArquivo(t, id, arquivoId);
       if (qima) await t.run("UPDATE solicitacoes_pedidos SET qima_status = 'aguardando', qima_linhas = ?, justificativa = ? WHERE id = ?", qima.linhas, qima.justificativa ?? null, id);
-      if (qima?.justificativa) await msg(t, id, 'solicitante', req.user, `Justificativa — ${qima.menores} linha(s) fora da base ou com acumulado menor que o anterior: ${qima.justificativa}`);
+      if (qima?.justificativa) await msg(t, id, 'solicitante', req.user, `Justificativa — ${qima.menores} linha(s) fora da base ou com crescimento acima de 3 milhões: ${qima.justificativa}`);
       await msg(t, id, 'sistema', req.user, qima ? `Solicitação criada. Planilha conferida: ${qima.linhas} linha(s) prontas para importar no QIMA One.` : 'Solicitação criada.');
       const p = await getPedido(t, id);
       await paraCentral(t, p, `Nova solicitação ${p.codigo}`, `<b>Nova solicitação</b><br><br>${p.codigo} · ${tipoLabel(p)}<br>Solicitante: ${esc(p.solicitante_nome)}<br>Projeto: ${esc(p.projeto)}
@@ -405,7 +420,7 @@ export default {
       if (arquivoId) await ligarArquivo(t, p.id, arquivoId);
       // planilha nova: volta para a fila do QIMA One com a contagem nova
       if (qima) await t.run("UPDATE solicitacoes_pedidos SET qima_status = 'aguardando', qima_linhas = ?, qima_at = NULL, qima_por = NULL, justificativa = ? WHERE id = ?", qima.linhas, qima.justificativa ?? null, p.id);
-      if (qima?.justificativa) await msg(t, p.id, 'solicitante', req.user, `Justificativa — ${qima.menores} linha(s) fora da base ou com acumulado menor que o anterior: ${qima.justificativa}`);
+      if (qima?.justificativa) await msg(t, p.id, 'solicitante', req.user, `Justificativa — ${qima.menores} linha(s) fora da base ou com crescimento acima de 3 milhões: ${qima.justificativa}`);
       const texto = `${eraCorrecao ? 'Solicitação corrigida e reenviada' : 'Solicitação editada'} pelo solicitante${arquivoId ? ` (planilha nova anexada${qima ? `, ${qima.linhas} linha(s) conferidas` : ''})` : ''}.`;
       await msg(t, p.id, 'solicitante', req.user, texto);
       if (eraCorrecao) await paraCentral(t, p, `${p.codigo} corrigida`, `${esc(p.solicitante_nome)} corrigiu a solicitação <b>${p.codigo}</b> (${tipoLabel(p)}). Ela voltou para Pendentes.`);
