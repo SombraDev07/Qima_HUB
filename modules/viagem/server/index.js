@@ -1,5 +1,7 @@
 // Backend do sistema Viagem: o solicitante pede passagem (ônibus ou avião) para uma ou mais pessoas,
 // a Central aceita (fica "em agendamento"), anexa as passagens e conclui (fica "agendado") — ou recusa com motivo.
+// Cada passageiro é uma passagem com status próprio (em cotação → comprado → embarcado / no-show, ou cancelado),
+// valor cotado e pago, e anexos (bilhete, comprovante de pagamento — só a central vê — e documentos de cancelamento).
 //
 // As pessoas vêm do banco de pessoas da Contratação (contratacao_banco): os dados preenchidos aqui
 // (CPF, RG, nascimento, telefone, BU) voltam para lá e já vêm preenchidos na próxima viagem.
@@ -10,7 +12,8 @@ import crypto from 'node:crypto';
 import migrations from './migrations.js';
 import relatorio from './relatorio.js';
 import {
-  RuleError, UFS, TRANSPORTE, STATUS_LABEL, brDate, brMoney, codigoPedido, ids, lerViagem, lerPassageiros,
+  RuleError, UFS, TRANSPORTE, STATUS_LABEL, STATUS_PASSAGEM, PASSAGEM_POR_PEDIDO, PASSAGEM_PAGA, TIPO_ANEXO,
+  brDate, brMoney, codigoPedido, ids, isDate, lerViagem, lerPassageiros, lerValor,
 } from './regras.js';
 
 const MAX_UPLOAD = 15 * 1024 * 1024;
@@ -106,21 +109,29 @@ export default {
       if (!pedidos.length) return [];
       const lista = ids(pedidos.map((p) => p.id));
       const pass = await t.all(`SELECT * FROM viagem_passageiros WHERE pedido_id IN (${lista}) ORDER BY pedido_id, ordem, id`);
-      const anexos = await t.all(`SELECT id, pedido_id, nome, mime, tamanho, created_at FROM viagem_anexos WHERE pedido_id IN (${lista}) ORDER BY id`);
+      // o comprovante de pagamento é só da central (pode ter dado de cartão ou conta)
+      const anexos = await t.all(`SELECT id, pedido_id, passageiro_id, tipo, nome, mime, tamanho, created_at FROM viagem_anexos
+        WHERE pedido_id IN (${lista}) ${central ? '' : "AND tipo <> 'pagamento'"} ORDER BY id`);
       const hist = historico ? await t.all(`SELECT * FROM viagem_historico WHERE pedido_id IN (${lista}) ORDER BY id DESC`) : [];
       return pedidos.map((p) => {
         const passageiros = pass.filter((x) => x.pedido_id === p.id).map((x) => (central ? x : mascarar(x)));
         const comValor = passageiros.filter((x) => x.valor != null);
+        const cotados = passageiros.filter((x) => x.valor_cotado != null);
+        const doPedido = anexos.filter((x) => x.pedido_id === p.id);
         return {
           ...p,
-          passageiros,
-          anexos: anexos.filter((x) => x.pedido_id === p.id),
-          valor_total: comValor.length ? comValor.reduce((s, x) => s + x.valor, 0) : null,
+          passageiros: passageiros.map((x) => ({ ...x, anexos: doPedido.filter((a) => a.passageiro_id === x.id) })),
+          anexos: doPedido.filter((a) => !a.passageiro_id), // do pedido todo (os de antes do controle por passagem)
+          valor_total: comValor.length ? comValor.reduce((s, x) => s + Number(x.valor), 0) : null,
+          ...(central ? { valor_cotado_total: cotados.length ? cotados.reduce((s, x) => s + Number(x.valor_cotado), 0) : null } : {}),
           ...(historico ? { historico: hist.filter((x) => x.pedido_id === p.id) } : {}),
         };
       });
     }
     const completo = async (t, id, { central = true } = {}) => (await completos(t, [await getPedido(t, id)], { historico: true, central }))[0];
+    /** A central já mexeu de verdade em alguma passagem (comprou, cancelou ou lançou valor pago)? Então o pedido não volta ao solicitante. */
+    const temPassagemTratada = async (t, pedidoId) => !!(await t.get(`SELECT 1 FROM viagem_passageiros WHERE pedido_id = ?
+      AND (status_passagem IN ('comprado','embarcado','noshow','cancelado') OR valor IS NOT NULL) LIMIT 1`, pedidoId));
 
     /**
      * Completa os passageiros escolhidos do banco de pessoas com os documentos guardados lá (o solicitante não os vê).
@@ -215,9 +226,9 @@ export default {
     // Passagens: o dono do pedido e a central podem abrir
     r.get('/anexos/:aid', async (req, res) => {
       try {
-        const a = await db.get(`SELECT a.nome, a.mime, a.arquivo, p.solicitante_id FROM viagem_anexos a JOIN viagem_pedidos p ON p.id = a.pedido_id
+        const a = await db.get(`SELECT a.nome, a.mime, a.arquivo, a.tipo, p.solicitante_id FROM viagem_anexos a JOIN viagem_pedidos p ON p.id = a.pedido_id
           WHERE a.id = ?`, Number(req.params.aid) || 0);
-        if (!a || (!isCentral(req) && a.solicitante_id !== req.user.id)) return res.status(404).json({ error: 'Arquivo não encontrado' });
+        if (!a || (!isCentral(req) && (a.solicitante_id !== req.user.id || a.tipo === 'pagamento'))) return res.status(404).json({ error: 'Arquivo não encontrado' });
         res.setHeader('Content-Type', a.mime || 'application/octet-stream');
         res.setHeader('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(a.nome)}`);
         res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -271,7 +282,9 @@ export default {
       if (!['pendente', 'recusado', 'agendando'].includes(p.status)) {
         throw new RuleError(p.status === 'agendado' ? 'A passagem já foi emitida. Para cancelar, fale com a central.' : 'Este pedido não pode ser cancelado.');
       }
-      await t.run("UPDATE viagem_pedidos SET status = 'cancelado', updated_at = now() WHERE id = ?", p.id);
+      if (await temPassagemTratada(t, p.id)) throw new RuleError('A central já comprou ou cancelou passagem deste pedido. Para cancelar, fale com a central.');
+      await t.run("UPDATE viagem_pedidos SET status = 'cancelado', cancelado_por = 'solicitante', updated_at = now() WHERE id = ?", p.id);
+      await t.run("UPDATE viagem_passageiros SET status_passagem = 'cancelado', status_por = ?, status_at = now() WHERE pedido_id = ? AND status_passagem = 'cotacao'", req.user.name, p.id);
       await log(t, p.id, req.user, 'Cancelado pelo solicitante');
       if (p.status === 'agendando') await avisarCentral(t, p, 'Pedido de viagem cancelado pelo solicitante');
     }));
@@ -285,6 +298,7 @@ export default {
       const p = await getPedido(t, req.params.id);
       if (p.status !== 'pendente') throw new RuleError('Só dá para aceitar pedido aguardando a central.');
       await t.run("UPDATE viagem_pedidos SET status = 'agendando', motivo_recusa = NULL, aceito_por = ?, aceito_at = now(), updated_at = now() WHERE id = ?", req.user.name, p.id);
+      await t.run("UPDATE viagem_passageiros SET status_passagem = 'cotacao', status_por = ?, status_at = now() WHERE pedido_id = ? AND status_passagem IS NULL", req.user.name, p.id);
       await log(t, p.id, req.user, 'Aceito pela central', 'Em agendamento');
       await notify(p.solicitante_email, `Viagem - ${p.codigo}: em agendamento`, HTML(`Olá, ${esc(p.solicitante_nome)}.<br>
         A central aceitou seu pedido <b>${p.codigo}</b> (${esc(trecho(p))}, saída ${brDate(p.data_ida)}) e está agendando a passagem.
@@ -297,7 +311,11 @@ export default {
       if (!['pendente', 'agendando'].includes(p.status)) throw new RuleError('Este pedido não pode ser recusado.');
       const motivo = String(req.body?.motivo || '').trim().slice(0, 500);
       if (!motivo) throw new RuleError('Informe o motivo da recusa.');
+      if (await temPassagemTratada(t, p.id)) {
+        throw new RuleError('Já há passagem comprada, cancelada ou com valor pago neste pedido: recusar faria esse controle se perder. Cancele as passagens que faltam e encerre o pedido.');
+      }
       await t.run("UPDATE viagem_pedidos SET status = 'recusado', motivo_recusa = ?, updated_at = now() WHERE id = ?", motivo, p.id);
+      await t.run('UPDATE viagem_passageiros SET status_passagem = NULL WHERE pedido_id = ?', p.id); // a cotação recomeça quando for reenviado
       await log(t, p.id, req.user, 'Recusado pela central', motivo);
       await notify(p.solicitante_email, `Viagem - ${p.codigo}: recusado`, HTML(`Olá, ${esc(p.solicitante_nome)}.<br>
         Seu pedido de viagem <b>${p.codigo}</b> (${esc(trecho(p))}) foi recusado pela central.<br>
@@ -305,27 +323,49 @@ export default {
       return completo(t, p.id);
     }));
 
-    // Localizador e valor de cada passageiro + observação da central (em agendamento ou já agendado)
+    // Controle de cada passagem (status, localizador, valor cotado e pago) + observação da central (em agendamento ou já agendado)
     r.put('/central/pedidos/:id/passagens', cen, h(async (req, t) => {
       const p = await getPedido(t, req.params.id);
       if (!['agendando', 'agendado'].includes(p.status)) throw new RuleError('Aceite o pedido antes de lançar as passagens.');
       const lista = Array.isArray(req.body?.passageiros) ? req.body.passageiros : [];
-      const atuais = await t.all('SELECT id FROM viagem_passageiros WHERE pedido_id = ?', p.id);
+      const atuais = await t.all('SELECT * FROM viagem_passageiros WHERE pedido_id = ?', p.id);
+      const permitidos = PASSAGEM_POR_PEDIDO[p.status];
       for (const x of lista) {
-        if (!atuais.some((a) => a.id === Number(x.id))) throw new RuleError('Passageiro não pertence a este pedido.');
-        const valor = x.valor === '' || x.valor == null ? null : Number(x.valor);
-        if (valor != null && (!Number.isFinite(valor) || valor < 0 || valor > 100000)) throw new RuleError('Valor da passagem inválido.');
-        await t.run('UPDATE viagem_passageiros SET localizador = ?, valor = ? WHERE id = ?', String(x.localizador || '').trim().slice(0, 40) || null, valor, Number(x.id));
+        const a = atuais.find((y) => y.id === Number(x.id));
+        if (!a) throw new RuleError('Passageiro não pertence a este pedido.');
+        const valor = lerValor(x.valor, `${a.nome}: valor pago`);
+        const cotado = x.valor_cotado === undefined ? a.valor_cotado : lerValor(x.valor_cotado, `${a.nome}: valor cotado`);
+        const status = x.status_passagem === undefined ? a.status_passagem : x.status_passagem;
+        const mudou = status !== a.status_passagem;
+        if (mudou) {
+          if (!STATUS_PASSAGEM[status]) throw new RuleError(`${a.nome}: status da passagem inválido.`);
+          if (!permitidos.includes(status)) {
+            throw new RuleError(p.status === 'agendando'
+              ? `${a.nome}: "${STATUS_PASSAGEM[status]}" só depois de concluir o agendamento.`
+              : `${a.nome}: para voltar à cotação, reabra o agendamento.`);
+          }
+        }
+        if (PASSAGEM_PAGA.includes(status) && valor == null && (mudou || a.valor != null)) {
+          throw new RuleError(`${a.nome}: informe o valor pago (passagem "${STATUS_PASSAGEM[status]}").`);
+        }
+        await t.run(`UPDATE viagem_passageiros SET localizador = ?, valor = ?, valor_cotado = ?, status_passagem = ?
+          ${mudou ? ', status_por = ?, status_at = now()' : ''} WHERE id = ?`,
+        String(x.localizador ?? a.localizador ?? '').trim().slice(0, 40) || null, valor, cotado, status, ...(mudou ? [req.user.name] : []), a.id);
+        if (mudou) await log(t, p.id, req.user, 'Status da passagem', `${a.nome}: ${STATUS_PASSAGEM[a.status_passagem] || '—'} → ${STATUS_PASSAGEM[status]}`);
       }
       await t.run('UPDATE viagem_pedidos SET obs_central = ?, updated_at = now() WHERE id = ?', String(req.body?.obs_central || '').trim().slice(0, 1000) || null, p.id);
       return completo(t, p.id);
     }));
 
-    r.post('/central/pedidos/:id/anexos', cen, limitar({ nome: 'anexo', max: 40, porDia: 100 }), express.raw({ type: () => true, limit: MAX_UPLOAD }), async (req, res) => {
+    /** Recebe o arquivo (conteúdo real conferido, até 15 MB) e grava o anexo do pedido todo ou de uma passagem. */
+    async function receberAnexo(req, res, { pedidoId, passageiro = null }) {
       let arquivo = null;
       try {
-        const p = await getPedido(db, req.params.id);
+        const p = await getPedido(db, pedidoId);
         if (!['agendando', 'agendado'].includes(p.status)) throw new RuleError('Aceite o pedido antes de anexar a passagem.');
+        const tipo = passageiro ? String(req.query.tipo || 'bilhete') : 'bilhete';
+        if (!TIPO_ANEXO[tipo]) throw new RuleError('Tipo de anexo inválido.');
+        if (tipo === 'bilhete' && p.status !== 'agendando') throw new RuleError('Reabra o agendamento para trocar o bilhete.');
         const nome = path.basename(String(req.query.nome || 'passagem')).slice(0, 200);
         const mime = String(req.headers['content-type'] || '').split(';')[0];
         if (!OK_MIME.test(mime)) throw new RuleError('Envie PDF ou imagem (JPG/PNG).');
@@ -335,35 +375,58 @@ export default {
         arquivo = `${p.id}-${crypto.randomBytes(8).toString('hex')}${ext}`;
         await arquivos.salvar(arquivo, req.body, mime);
         const a = await db.tx(async (t) => {
-          const x = await t.get('INSERT INTO viagem_anexos (pedido_id, nome, mime, arquivo, tamanho, created_by) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
-            p.id, nome, mime, arquivo, req.body.length, req.user.id);
-          await log(t, p.id, req.user, 'Passagem anexada', nome);
+          const x = await t.get('INSERT INTO viagem_anexos (pedido_id, passageiro_id, tipo, nome, mime, arquivo, tamanho, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
+            p.id, passageiro?.id || null, tipo, nome, mime, arquivo, req.body.length, req.user.id);
+          await log(t, p.id, req.user, `${TIPO_ANEXO[tipo]} anexado`, passageiro ? `${passageiro.nome}: ${nome}` : nome);
           return x;
         });
-        res.status(201).json({ id: a.id, nome, mime, tamanho: req.body.length });
+        res.status(201).json({ id: a.id, nome, mime, tipo, tamanho: req.body.length });
       } catch (e) {
         if (arquivo) arquivos.apagar(arquivo);
         erro(res, e);
       }
+    }
+    const upload = [cen, limitar({ nome: 'anexo', max: 40, porDia: 100 }), express.raw({ type: () => true, limit: MAX_UPLOAD })];
+    // Anexo do pedido todo (como era antes) e anexo de uma passagem (bilhete, comprovante de pagamento ou cancelamento)
+    r.post('/central/pedidos/:id/anexos', ...upload, (req, res) => receberAnexo(req, res, { pedidoId: req.params.id }));
+    r.post('/central/passagens/:pid/anexos', ...upload, async (req, res) => {
+      try {
+        const x = await db.get('SELECT id, pedido_id, nome FROM viagem_passageiros WHERE id = ?', Number(req.params.pid) || 0);
+        if (!x) throw new RuleError('Passagem não encontrada', 404);
+        await receberAnexo(req, res, { pedidoId: x.pedido_id, passageiro: x });
+      } catch (e) { erro(res, e); }
     });
 
     r.delete('/central/anexos/:aid', cen, h(async (req, t) => {
       const a = await t.get('SELECT a.*, p.status FROM viagem_anexos a JOIN viagem_pedidos p ON p.id = a.pedido_id WHERE a.id = ?', Number(req.params.aid) || 0);
       if (!a) throw new RuleError('Arquivo não encontrado', 404);
-      if (a.status !== 'agendando') throw new RuleError('Reabra o agendamento para trocar a passagem.');
+      // bilhete só se troca em agendamento; comprovante e cancelamento também depois de agendado
+      if (a.tipo === 'bilhete' ? a.status !== 'agendando' : !['agendando', 'agendado'].includes(a.status)) throw new RuleError('Reabra o agendamento para trocar o bilhete.');
       await t.run('DELETE FROM viagem_anexos WHERE id = ?', a.id);
-      await log(t, a.pedido_id, req.user, 'Passagem removida', a.nome);
+      await log(t, a.pedido_id, req.user, `${TIPO_ANEXO[a.tipo] || 'Anexo'} removido`, a.nome);
       arquivos.apagar(a.arquivo);
     }));
 
-    // Concluir: precisa de pelo menos uma passagem anexada; avisa o solicitante
+    // Concluir: nenhuma passagem em cotação e, havendo compra, pelo menos um bilhete anexado; avisa o solicitante.
+    // Se todas as passagens foram canceladas, a central encerra o pedido como cancelado.
     r.post('/central/pedidos/:id/concluir', cen, h(async (req, t) => {
       const p = await completo(t, req.params.id);
       if (p.status !== 'agendando') throw new RuleError('Só dá para concluir pedido em agendamento.');
-      if (!p.anexos.length) throw new RuleError('Anexe a passagem antes de concluir.');
+      const emCotacao = p.passageiros.filter((x) => !x.status_passagem || x.status_passagem === 'cotacao');
+      if (emCotacao.length) throw new RuleError(`Ainda em cotação: ${emCotacao.map((x) => x.nome).join(', ')}. Marque como comprado ou cancelado.`);
+      if (p.passageiros.every((x) => x.status_passagem === 'cancelado')) {
+        await t.run("UPDATE viagem_pedidos SET status = 'cancelado', cancelado_por = 'central', updated_at = now() WHERE id = ?", p.id);
+        await log(t, p.id, req.user, 'Encerrado pela central', 'Todas as passagens canceladas');
+        await notify(p.solicitante_email, `Viagem - ${p.codigo}: cancelada`, HTML(`Olá, ${esc(p.solicitante_nome)}.<br>
+          As passagens da viagem <b>${p.codigo}</b> (${esc(trecho(p))}, saída ${brDate(p.data_ida)}) foram canceladas pela central.
+          ${p.obs_central ? `<br>Observação da central: ${esc(p.obs_central)}` : ''}<br><br>Veja no QIMA HUB · Viagem › Minhas viagens › ${p.codigo}.`), t);
+        return completo(t, p.id);
+      }
+      const bilhetes = p.anexos.length + p.passageiros.reduce((n, x) => n + x.anexos.filter((a) => a.tipo === 'bilhete').length, 0);
+      if (!bilhetes) throw new RuleError('Anexe o bilhete antes de concluir.');
       await t.run("UPDATE viagem_pedidos SET status = 'agendado', agendado_por = ?, agendado_at = now(), updated_at = now() WHERE id = ?", req.user.name, p.id);
-      await log(t, p.id, req.user, 'Viagem agendada', `${p.anexos.length} passagem(ns)${p.valor_total != null ? ` · ${brMoney(p.valor_total)}` : ''}`);
-      const linhas = p.passageiros.map((x) => `<li>${esc(x.nome)}${x.localizador ? ` · localizador <b>${esc(x.localizador)}</b>` : ''}${x.poltrona ? ` · poltrona pedida ${esc(x.poltrona)}` : ''}</li>`).join('');
+      await log(t, p.id, req.user, 'Viagem agendada', `${bilhetes} bilhete(s)${p.valor_total != null ? ` · ${brMoney(p.valor_total)}` : ''}`);
+      const linhas = p.passageiros.map((x) => `<li>${esc(x.nome)}${x.status_passagem === 'cancelado' ? ' · <b>cancelada</b>' : ''}${x.localizador ? ` · localizador <b>${esc(x.localizador)}</b>` : ''}${x.poltrona ? ` · poltrona pedida ${esc(x.poltrona)}` : ''}</li>`).join('');
       await notify(p.solicitante_email, `Viagem - ${p.codigo}: agendada`, HTML(`Olá, ${esc(p.solicitante_nome)}.<br>
         A viagem <b>${p.codigo}</b> foi agendada: ${esc(trecho(p))} · ${TRANSPORTE[p.transporte]} · saída ${brDate(p.data_ida)} às ${p.horario}${p.data_volta ? ` · volta ${brDate(p.data_volta)}` : ''}.
         <ul>${linhas}</ul>${p.obs_central ? `Observação da central: ${esc(p.obs_central)}<br>` : ''}
@@ -377,6 +440,26 @@ export default {
       await t.run("UPDATE viagem_pedidos SET status = 'agendando', updated_at = now() WHERE id = ?", p.id);
       await log(t, p.id, req.user, 'Agendamento reaberto');
       return completo(t, p.id);
+    }));
+
+    // ------------------------------------------------------------ painel das passagens
+    // Quantidade por status e valor gasto (soma do valor pago) das viagens com saída no período (de/até opcionais).
+    r.get('/central/painel', cen, ler(async (req) => {
+      const de = isDate(req.query.de) ? req.query.de : null;
+      const ate = isDate(req.query.ate) ? req.query.ate : null;
+      if (de && ate && de > ate) throw new RuleError('A data inicial é depois da final.');
+      const r1 = await db.get(`SELECT
+          COUNT(*) FILTER (WHERE x.status_passagem = 'cotacao') AS cotacao,
+          COUNT(*) FILTER (WHERE x.status_passagem = 'comprado') AS comprado,
+          COUNT(*) FILTER (WHERE x.status_passagem = 'embarcado') AS embarcado,
+          COUNT(*) FILTER (WHERE x.status_passagem = 'noshow') AS noshow,
+          COUNT(*) FILTER (WHERE x.status_passagem = 'cancelado') AS cancelado,
+          COALESCE(SUM(x.valor), 0) AS gasto,
+          COALESCE(SUM(x.valor) FILTER (WHERE x.status_passagem = 'noshow'), 0) AS gasto_noshow,
+          COALESCE(SUM(x.valor_cotado), 0) AS cotado
+        FROM viagem_passageiros x JOIN viagem_pedidos p ON p.id = x.pedido_id
+        WHERE x.status_passagem IS NOT NULL ${de ? 'AND p.data_ida >= ?' : ''} ${ate ? 'AND p.data_ida <= ?' : ''}`, ...[de, ate].filter(Boolean));
+      return Object.fromEntries(Object.entries(r1).map(([k, v]) => [k, Number(v) || 0]));
     }));
 
     // ------------------------------------------------------------ configurações (lista de BUs)

@@ -286,7 +286,14 @@ function PedidoDetalhe({ module, api }) {
   if (erro) return <><PageHeader title="Viagem" back={base} /><Alert>{erro}</Alert></>;
   if (!p) return <Empty>Carregando…</Empty>;
   const podeEditar = ['pendente', 'recusado'].includes(p.status);
-  const podeCancelar = ['pendente', 'recusado', 'agendando'].includes(p.status);
+  // depois que a central comprou ou cancelou alguma passagem, o cancelamento é com ela
+  const tratada = p.passageiros.some((x) => ['comprado', 'embarcado', 'noshow', 'cancelado'].includes(x.status_passagem) || x.valor != null);
+  const podeCancelar = ['pendente', 'recusado', 'agendando'].includes(p.status) && !tratada;
+  // bilhetes aparecem quando a viagem está agendada; documentos de cancelamento, sempre (o comprovante de pagamento é só da central)
+  const anexos = [
+    ...(p.status === 'agendado' ? p.anexos : []),
+    ...p.passageiros.flatMap((x) => x.anexos.filter((a) => a.tipo === 'cancelamento' || p.status === 'agendado').map((a) => ({ ...a, nome: `${x.nome.split(' ')[0]} · ${a.nome}` }))),
+  ];
 
   const cancelar = async () => {
     if (!await confirmar({ titulo: `Cancelar a viagem ${p.codigo}?`, mensagem: 'A central deixa de agendar as passagens.', confirmar: 'Cancelar viagem', cancelar: 'Voltar', perigo: true })) return;
@@ -306,15 +313,17 @@ function PedidoDetalhe({ module, api }) {
       {p.status === 'agendando' && <Alert kind="info">A central aceitou e está agendando as passagens.</Alert>}
       {p.status === 'agendado' && <Alert kind="success">Viagem agendada{total != null ? ` · total ${money(total)}` : ''}. As passagens estão abaixo.</Alert>}
 
+      {p.status === 'cancelado' && <Alert kind="warning">{p.cancelado_por === 'central' ? 'A central cancelou as passagens desta viagem.' : 'Você cancelou esta viagem.'}</Alert>}
+
       <ResumoViagem p={p} />
-      {p.status === 'agendado' && (
+      {anexos.length > 0 && (
         <>
           <h3 className="vg-section">Passagens</h3>
-          <Card><Passagens module={module} anexos={p.anexos} />{p.obs_central && <p className="vg-obs-central"><b>Observação da central:</b> {p.obs_central}</p>}</Card>
+          <Card><Passagens module={module} anexos={anexos} comTipo />{p.obs_central && <p className="vg-obs-central"><b>Observação da central:</b> {p.obs_central}</p>}</Card>
         </>
       )}
       <h3 className="vg-section">Passageiros ({p.passageiros.length})</h3>
-      <TabelaPassageiros passageiros={p.passageiros} mostrarPassagem={p.status === 'agendado'} />
+      <TabelaPassageiros passageiros={p.passageiros} mostrarPassagem={p.status === 'agendado'} mostrarStatus={p.passageiros.some((x) => x.status_passagem)} />
       <Historico itens={p.historico} />
     </>
   );

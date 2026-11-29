@@ -11,6 +11,18 @@ export const STATUS = {
   cancelado: { label: 'Cancelado', tone: 'muted' },
 };
 export const TRANSPORTE = { onibus: 'Ônibus', aviao: 'Avião' };
+/** Status de cada passagem (uma por passageiro), controlado pela central. */
+export const STATUS_PASSAGEM = {
+  cotacao: { label: 'Em cotação', tone: 'warning' },
+  comprado: { label: 'Comprado', tone: 'info' },
+  embarcado: { label: 'Embarcado', tone: 'success' },
+  noshow: { label: 'Perdido / no-show', tone: 'brand' },
+  cancelado: { label: 'Cancelado', tone: 'muted' },
+};
+/** O que a central pode escolher em cada fase do pedido (igual ao servidor). */
+export const PASSAGEM_POR_PEDIDO = { agendando: ['cotacao', 'comprado', 'cancelado'], agendado: ['comprado', 'embarcado', 'noshow', 'cancelado'] };
+export const TIPO_ANEXO = { bilhete: 'Bilhete', pagamento: 'Comprovante de pagamento', cancelamento: 'Cancelamento' };
+export const StatusPassagem = ({ s }) => (s ? <Badge tone={STATUS_PASSAGEM[s]?.tone}>{STATUS_PASSAGEM[s]?.label || s}</Badge> : <span className="muted">—</span>);
 export const StatusBadge = ({ s }) => <Badge tone={STATUS[s]?.tone}>{STATUS[s]?.label || s}</Badge>;
 export const IconeTransporte = ({ t, size = 15 }) => (t === 'aviao' ? <Plane size={size} /> : <Bus size={size} />);
 export const trecho = (p) => `${p.origem}/${p.origem_uf} → ${p.destino}/${p.destino_uf}`;
@@ -38,61 +50,56 @@ export function ResumoViagem({ p }) {
   );
 }
 
-/** Tabela dos passageiros. editavel = a central digita localizador e valor (valores em "edits"). */
-export function TabelaPassageiros({ passageiros, editavel, edits, onEdit, mostrarPassagem }) {
+/** Tabela dos passageiros. mostrarStatus = status de cada passagem; mostrarPassagem = localizador e valor pago. */
+export function TabelaPassageiros({ passageiros, mostrarPassagem, mostrarStatus }) {
   return (
     <Card className="table-card">
       <table className="table vg-table">
         <thead>
           <tr>
             <th>Passageiro</th><th>CPF</th><th>RG</th><th>Nascimento</th><th>Contato</th><th>BU</th><th>Poltrona</th>
-            {(editavel || mostrarPassagem) && <><th>Localizador</th><th>Valor</th></>}
+            {mostrarStatus && <th>Passagem</th>}
+            {mostrarPassagem && <><th>Localizador</th><th>Valor</th></>}
           </tr>
         </thead>
         <tbody>
-          {passageiros.map((x) => {
-            const e = edits?.[x.id] || {};
-            return (
-              <tr key={x.id}>
-                <td className="cell-strong">{x.nome}</td>
-                <td className="vg-nowrap">{/^\d{11}$/.test(x.cpf || '') ? fmtCpf(x.cpf) : (x.cpf || '—')}</td>
-                <td>{x.rg || '—'}</td>
-                <td>{!x.nascimento ? '—' : x.nascimento.includes('*') ? x.nascimento : fmtDate(x.nascimento)}</td>
-                <td>{x.email}<div className="muted small">{fmtTel(x.telefone)}</div></td>
-                <td>{x.bu}</td>
-                <td>{x.poltrona || <span className="muted">—</span>}</td>
-                {editavel ? (
-                  <>
-                    <td><input className="vg-in" value={e.localizador ?? ''} onChange={(ev) => onEdit(x.id, { localizador: ev.target.value })} placeholder="Ex.: ABC123" /></td>
-                    <td><input className="vg-in vg-in-valor" value={e.valor ?? ''} onChange={(ev) => onEdit(x.id, { valor: ev.target.value })} placeholder="0,00" inputMode="decimal" /></td>
-                  </>
-                ) : mostrarPassagem && (
-                  <>
-                    <td>{x.localizador || <span className="muted">—</span>}</td>
-                    <td>{x.valor != null ? money(x.valor) : <span className="muted">—</span>}</td>
-                  </>
-                )}
-              </tr>
-            );
-          })}
+          {passageiros.map((x) => (
+            <tr key={x.id}>
+              <td className="cell-strong">{x.nome}</td>
+              <td className="vg-nowrap">{/^\d{11}$/.test(x.cpf || '') ? fmtCpf(x.cpf) : (x.cpf || '—')}</td>
+              <td>{x.rg || '—'}</td>
+              <td>{!x.nascimento ? '—' : x.nascimento.includes('*') ? x.nascimento : fmtDate(x.nascimento)}</td>
+              <td>{x.email}<div className="muted small">{fmtTel(x.telefone)}</div></td>
+              <td>{x.bu}</td>
+              <td>{x.poltrona || <span className="muted">—</span>}</td>
+              {mostrarStatus && <td><StatusPassagem s={x.status_passagem} /></td>}
+              {mostrarPassagem && (
+                <>
+                  <td>{x.localizador || <span className="muted">—</span>}</td>
+                  <td>{x.valor != null ? money(x.valor) : <span className="muted">—</span>}</td>
+                </>
+              )}
+            </tr>
+          ))}
         </tbody>
       </table>
     </Card>
   );
 }
 
-/** Lista de passagens anexadas (abrir, baixar e, para a central, remover). */
-export function Passagens({ module, anexos, onRemover, busy }) {
-  if (!anexos.length) return <p className="muted small vg-m0">Nenhuma passagem anexada ainda.</p>;
+/** Lista de anexos (abrir, baixar e, para a central, remover). comTipo = mostra se é bilhete, comprovante ou cancelamento. */
+export function Passagens({ module, anexos, onRemover, podeRemover = () => true, busy, comTipo, vazio = 'Nenhuma passagem anexada ainda.' }) {
+  if (!anexos.length) return vazio ? <p className="muted small vg-m0">{vazio}</p> : null;
   return (
     <ul className="vg-anexos">
       {anexos.map((a) => (
         <li key={a.id}>
           <FileText size={16} />
+          {comTipo && <span className={`vg-tipo vg-tipo-${a.tipo}`}>{TIPO_ANEXO[a.tipo] || 'Anexo'}</span>}
           <a href={anexoUrl(module.key, a)} target="_blank" rel="noreferrer">{a.nome}</a>
           <span className="muted small">{Math.max(1, Math.round(a.tamanho / 1024))} KB</span>
           <a className="vg-icon-btn" href={anexoUrl(module.key, a, true)} title="Baixar"><Download size={15} /></a>
-          {onRemover && <button type="button" className="vg-icon-btn" onClick={() => onRemover(a)} disabled={busy} title="Remover"><Trash2 size={15} /></button>}
+          {onRemover && podeRemover(a) && <button type="button" className="vg-icon-btn" onClick={() => onRemover(a)} disabled={busy} title="Remover"><Trash2 size={15} /></button>}
         </li>
       ))}
     </ul>

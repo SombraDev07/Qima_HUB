@@ -6,6 +6,21 @@ export class RuleError extends Error {
 export const UFS = ['AC','AL','AM','AP','BA','CE','DF','ES','GO','MA','MG','MS','MT','PA','PB','PE','PI','PR','RJ','RN','RO','RR','RS','SC','SE','SP','TO'];
 export const TRANSPORTE = { onibus: 'Ônibus', aviao: 'Avião' };
 export const STATUS_LABEL = { pendente: 'Aguardando central', agendando: 'Em agendamento', agendado: 'Agendado', recusado: 'Recusado', cancelado: 'Cancelado' };
+/** Status de cada passagem (uma por passageiro), controlado pela central depois do aceite. */
+export const STATUS_PASSAGEM = { cotacao: 'Em cotação', comprado: 'Comprado', embarcado: 'Embarcado', noshow: 'Perdido / no-show', cancelado: 'Cancelado' };
+/** Status possíveis em cada fase do pedido: embarque e no-show só depois de agendado; voltar à cotação, só reabrindo. */
+export const PASSAGEM_POR_PEDIDO = { agendando: ['cotacao', 'comprado', 'cancelado'], agendado: ['comprado', 'embarcado', 'noshow', 'cancelado'] };
+/** Passagens que já custaram (ou podem ter custado) dinheiro: precisam do valor pago. */
+export const PASSAGEM_PAGA = ['comprado', 'embarcado', 'noshow'];
+export const TIPO_ANEXO = { bilhete: 'Bilhete eletrônico', pagamento: 'Comprovante de pagamento', cancelamento: 'Cancelamento' };
+
+/** Valor em reais vindo da tela: vazio = null; recusa negativo, absurdo ou não numérico. */
+export function lerValor(v, rotulo) {
+  if (v === '' || v == null) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 100000) throw new RuleError(`${rotulo} inválido.`);
+  return Math.round(n * 100) / 100;
+}
 
 export const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 export const brDate = (s) => (isDate(s) ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : '');

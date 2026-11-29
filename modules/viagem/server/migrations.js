@@ -88,4 +88,33 @@ export default [
       `);
     },
   },
+  {
+    // Controle de cada passagem (uma por passageiro): status, valor cotado x pago, anexos por passagem.
+    // Só acrescenta colunas; o "valor" que já existia passa a ser o valor efetivamente pago.
+    version: 2,
+    async up(db) {
+      await db.exec(`
+        ALTER TABLE viagem_passageiros ADD COLUMN IF NOT EXISTS status_passagem TEXT
+          CHECK (status_passagem IN ('cotacao','comprado','embarcado','noshow','cancelado'));
+        ALTER TABLE viagem_passageiros ADD COLUMN IF NOT EXISTS valor_cotado NUMERIC(12,2);
+        ALTER TABLE viagem_passageiros ADD COLUMN IF NOT EXISTS status_por TEXT;
+        ALTER TABLE viagem_passageiros ADD COLUMN IF NOT EXISTS status_at TIMESTAMPTZ;
+        CREATE INDEX IF NOT EXISTS viagem_passageiros_status ON viagem_passageiros (status_passagem);
+
+        -- Anexo de uma passagem (passageiro_id) ou do pedido todo (NULL, como os de antes). Se o passageiro
+        -- for regravado (pedido corrigido), o arquivo não se perde: volta a ser do pedido.
+        ALTER TABLE viagem_anexos ADD COLUMN IF NOT EXISTS passageiro_id INTEGER REFERENCES viagem_passageiros(id) ON DELETE SET NULL;
+        ALTER TABLE viagem_anexos ADD COLUMN IF NOT EXISTS tipo TEXT NOT NULL DEFAULT 'bilhete'
+          CHECK (tipo IN ('bilhete','pagamento','cancelamento'));
+        CREATE INDEX IF NOT EXISTS viagem_anexos_passageiro ON viagem_anexos (passageiro_id);
+
+        -- Quem cancelou o pedido (o solicitante ou a central, quando todas as passagens foram canceladas)
+        ALTER TABLE viagem_pedidos ADD COLUMN IF NOT EXISTS cancelado_por TEXT;
+
+        -- Ponto de partida das passagens que já existem (só preenche a coluna nova)
+        UPDATE viagem_passageiros x SET status_passagem = CASE p.status WHEN 'agendando' THEN 'cotacao' ELSE 'comprado' END
+          FROM viagem_pedidos p WHERE p.id = x.pedido_id AND p.status IN ('agendando','agendado') AND x.status_passagem IS NULL;
+      `);
+    },
+  },
 ];
