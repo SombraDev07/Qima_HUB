@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS app_tokens (
   expira_em   TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS app_tokens_user ON app_tokens (user_id);
+-- 'app' = app de celular (lado Solicitante) · 'qima' = extensão do QIMA One (só a fila de importação do Solicitações)
+ALTER TABLE app_tokens ADD COLUMN IF NOT EXISTS escopo TEXT NOT NULL DEFAULT 'app';
 
 -- Endereço de notificação (push) de cada aparelho logado no app; some junto com o login do aparelho
 CREATE TABLE IF NOT EXISTS app_push (

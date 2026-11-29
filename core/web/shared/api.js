@@ -1,7 +1,8 @@
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, data = {}) {
     super(message);
     this.status = status;
+    this.data = data; // corpo da resposta de erro (campos extras do servidor)
   }
 }
 
@@ -16,7 +17,7 @@ export async function api(path, { method = 'GET', body, automatico = false } = {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith('/api/auth')) window.dispatchEvent(new Event('qh:unauthorized'));
-    throw new ApiError(data.error || `Erro ${res.status}`, res.status);
+    throw new ApiError(data.error || `Erro ${res.status}`, res.status, data);
   }
   return data;
 }

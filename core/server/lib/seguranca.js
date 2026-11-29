@@ -63,6 +63,9 @@ export const CSP_TEXTO = CSP;
 // Pedidos que alteram dados só valem se vierem do próprio site.
 export function verificarOrigem(req, res, next) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  // Token no cabeçalho Authorization (app de celular, extensão do QIMA One) e nenhum cookie: outro site não consegue
+  // forjar esse pedido (o navegador não anexa o token sozinho), então não há CSRF a barrar.
+  if (/^Bearer qha_/.test(req.headers.authorization || '') && !req.headers.cookie) return next();
   const permitidas = new Set([req.headers.host, ...String(process.env.QIMA_ORIGENS || '').split(',').map((s) => s.trim()).filter(Boolean)]);
   const origem = req.headers.origin;
   if (origem) {

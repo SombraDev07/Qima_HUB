@@ -86,4 +86,59 @@ export default [
       `);
     },
   },
+  {
+    // Acumulado · Inserção → fila de importação no QIMA One (a planilha é conferida e vira CSV no envio)
+    version: 3,
+    async up(db) {
+      await db.exec(`
+        ALTER TABLE solicitacoes_pedidos ADD COLUMN IF NOT EXISTS qima_status TEXT;   -- aguardando | importado (NULL = não vai para o QIMA One)
+        ALTER TABLE solicitacoes_pedidos ADD COLUMN IF NOT EXISTS qima_linhas INTEGER; -- linhas de dados da planilha
+        ALTER TABLE solicitacoes_pedidos ADD COLUMN IF NOT EXISTS qima_at TIMESTAMPTZ; -- quando foi importado
+        ALTER TABLE solicitacoes_pedidos ADD COLUMN IF NOT EXISTS qima_por TEXT;       -- quem importou
+        CREATE INDEX IF NOT EXISTS solicitacoes_pedidos_qima ON solicitacoes_pedidos (qima_status) WHERE qima_status IS NOT NULL;
+      `);
+    },
+  },
+  {
+    // Relatório da importação (enviado pela extensão do QIMA One): contagens, linhas rejeitadas, sequência e saltos
+    version: 4,
+    async up(db) {
+      await db.exec('ALTER TABLE solicitacoes_pedidos ADD COLUMN IF NOT EXISTS qima_relatorio JSONB;');
+    },
+  },
+  {
+    // Base de acumulados (exportação do QIMA One que a Central sobe) para conferir a Inserção do solicitante,
+    // e a justificativa que o solicitante escreve quando envia valor menor que o acumulado anterior.
+    version: 5,
+    async up(db) {
+      await db.exec(`
+        CREATE TABLE IF NOT EXISTS solicitacoes_acum_base (
+          doc         TEXT NOT NULL,           -- CNPJ/CPF só dígitos
+          cidade_n    TEXT NOT NULL,           -- cidade normalizada (sem acento, minúscula): parte da chave do PDR
+          cidade      TEXT NOT NULL,
+          nome        TEXT,
+          data        DATE NOT NULL,
+          status      TEXT,
+          positive    NUMERIC(16,2) NOT NULL,
+          declared    NUMERIC(16,2) NOT NULL,
+          negative    NUMERIC(16,2) NOT NULL,
+          participant NUMERIC(16,2) NOT NULL,
+          PRIMARY KEY (doc, cidade_n, data)
+        );
+        CREATE TABLE IF NOT EXISTS solicitacoes_acum_cargas (
+          id         SERIAL PRIMARY KEY,
+          arquivo    TEXT,
+          linhas     INTEGER NOT NULL,
+          pdrs       INTEGER NOT NULL,
+          ignoradas  INTEGER NOT NULL DEFAULT 0,
+          por_id     INTEGER,
+          por_nome   TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        ALTER TABLE solicitacoes_acum_base ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE solicitacoes_acum_cargas ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE solicitacoes_pedidos ADD COLUMN IF NOT EXISTS justificativa TEXT;
+      `);
+    },
+  },
 ];

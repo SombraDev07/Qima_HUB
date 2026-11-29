@@ -15,6 +15,8 @@
 .sl-st-laranja { background: #ffe8d1; color: #b45309; border: 1px solid #f5c88a; }
 .sl-st-verde { background: #e3f5ea; color: #0f7a4b; }
 .sl-st-cinza { background: #f0f1f3; color: var(--muted); }
+.sl-st-vermelho { background: #fde2e1; color: #b42318; }
+.sl-st-roxo { background: #ece4fb; color: #5b34a8; }
 .sl-nova-msg { display: inline-flex; align-items: center; gap: 3px; background: #c8102e; color: #fff; border-radius: 999px; font-size: 11px; font-weight: 700; padding: 2px 8px; }
 
 /* lista do solicitante */
@@ -60,6 +62,10 @@
 .sl-table tfoot td { background: #f4f6f8; }
 .sl-table-ver td { font-size: 13px; padding: 7px 10px; }
 .sl-invalido { border-color: #e5484d !important; background: #fff5f5; }
+.sl-table-acum td input { min-width: 100px; }
+.sl-table-acum td input.sl-acum-nome { min-width: 220px; }
+.sl-table-acum td input[inputmode="numeric"] { min-width: 165px; }
+.sl-vermelho { color: #b42318; }
 .sl-x { background: none; border: none; color: #b42318; cursor: pointer; padding: 6px; border-radius: 6px; }
 .sl-x:hover { background: #fdebe6; }
 .sl-linhas-acoes { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); background: #fafbfc; }
@@ -129,3 +135,30 @@
 .sl-proj-lista { list-style: none; padding: 0; margin: 0; }
 .sl-proj-lista li { display: flex; justify-content: space-between; padding: 9px 4px; border-bottom: 1px solid var(--line); }
 .sl-proj-lista li.inativo { opacity: .5; }
+
+/* importação no QIMA One (Acumulado · Inserção) */
+.sl-qima { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #fbfcfd; }
+.sl-qima .alert { margin: 0; }
+.sl-qima .sl-table td, .sl-qima .sl-table th { white-space: nowrap; }
+.sl-qima .sl-table td.small { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.sl-qima-rel { display: grid; gap: 6px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.sl-qima-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sl-qima-lista { margin: 2px 0 0; padding-left: 18px; }
+.sl-qima-bloco { display: grid; gap: 3px; padding: 6px 0 6px 10px; border-left: 3px solid var(--line); }
+.sl-qima-bloco.laranja { border-left-color: #e8590c; }
+.sl-qima-sec { margin-top: 4px; }
+.sl-ext { display: grid; gap: 10px; }
+.sl-ext-codigo { display: grid; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: #fbfcfd; }
+.sl-ext-codigo code { word-break: break-all; font-size: 13px; background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; user-select: all; }
+.sl-qima-decisao { display: grid; gap: 6px; border: 1px solid #f5c88a; background: #fff8ec; border-radius: 8px; padding: 8px 10px; }
+
+/* conferência com a base de acumulados */
+.sl-menor { border-color: #e8590c !important; background: #fff4e6; color: #9a3412; font-weight: 600; }
+.sl-tr-menor td:first-child { box-shadow: inset 3px 0 0 #e8590c; }
+.sl-tag-base { display: block; font-size: 10px; font-weight: 700; color: #7b8794; white-space: nowrap; }
+.sl-laranja { color: #9a3412; }
+.sl-lista-menor { margin: 6px 0 10px; padding-left: 18px; max-height: 220px; overflow: auto; }
+.sl-table-acum td select.sl-acum-cidade { height: 32px; min-width: 130px; font-size: 13px; padding: 4px 6px; }
+.sl-tr-fora td:first-child { box-shadow: inset 3px 0 0 #e5484d; }
+.sl-avisos-linhas { margin: 0; padding: 8px 12px 10px 28px; color: #b42318; display: grid; gap: 2px; border-top: 1px solid var(--line); }
+.sl-avisos-linhas li.muted { list-style: none; margin-left: -16px; color: var(--muted); }

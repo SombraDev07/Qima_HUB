@@ -8,8 +8,12 @@ import crypto from 'node:crypto';
 import migrations from './migrations.js';
 import relatorio from './relatorio.js';
 import {
-  RuleError, isDate, hoje, txt, esc, codigoPedido, TIPOS, SUBTIPOS, STATUS, EDITAVEIS, tipoLabel, precisaAnexo, lerLinhas, fmtDoc,
+  RuleError, isDate, hoje, txt, esc, codigoPedido, TIPOS, SUBTIPOS, STATUS, EDITAVEIS, tipoLabel, precisaAnexo, lerLinhas, fmtDoc, planilhaQima,
+  relatorioQima, textoRelatorio, linhaDoQima, QIMA_COLUNAS,
+  baseDaPlanilha, lerCsvTabela, conferirAcumulado, fraseMenor, chavePdr, CAMPOS_ACUM, BASE_MAX_LINHAS,
 } from './regras.js';
+
+const vaiParaQima = (tipo, subtipo) => tipo === 'acumulado' && subtipo === 'insercao';
 
 // Só planilha Excel. Sem .xlsm (Excel com macro) nem .csv (texto que o Excel executa como fórmula).
 const EXT = { '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xls': 'application/vnd.ms-excel' };
@@ -48,9 +52,11 @@ export default {
       const r = await db.get(`SELECT
         (SELECT COUNT(*) FROM solicitacoes_pedidos WHERE status = 'pendente') AS pendentes,
         (SELECT COUNT(DISTINCT m.pedido_id) FROM solicitacoes_mensagens m JOIN solicitacoes_pedidos p ON p.id = m.pedido_id
-          WHERE m.papel = 'solicitante' AND NOT m.lida AND p.status <> 'cancelado') AS msgs`);
+          WHERE m.papel = 'solicitante' AND NOT m.lida AND p.status <> 'cancelado') AS msgs,
+        (SELECT COUNT(*) FROM solicitacoes_pedidos WHERE qima_status = 'aguardando' AND status IN ('pendente','analise')) AS qima`);
       out.push({ central: true, qtd: r.pendentes, texto: 'solicitação(ões) pendente(s)' });
       out.push({ central: true, qtd: r.msgs, texto: 'solicitação(ões) com mensagem nova do solicitante' });
+      out.push({ central: true, qtd: r.qima, texto: 'planilha(s) aguardando importação no QIMA One' });
     }
     if (isSolicitante) {
       const r = await db.get(`SELECT
@@ -81,6 +87,89 @@ export default {
     /** Rota de gravação: fn(req, t) roda inteira numa transação; qualquer erro desfaz tudo. */
     const h = (fn) => async (req, res) => {
       try { const out = await db.tx((t) => fn(req, t)); res.json(out ?? { ok: true }); } catch (e) { erro(res, e); }
+    };
+
+    // ------------------------------------------------------------ planilha do Acumulado · Inserção → CSV do QIMA One
+    /** Lê a planilha (.xlsx) guardada e confere no modelo do QIMA One. Fora de transação (o arquivo vem do Storage). */
+    async function lerPlanilhaQima(arq, periodo) {
+      if (!/\.xlsx$/i.test(arq.nome)) throw new RuleError('No Acumulado · Inserção, envie a planilha em .xlsx, no modelo do QIMA One.');
+      let tabela;
+      try { tabela = files.lerXlsx(await arquivos.ler(arq.arquivo)); } catch (e) {
+        if (e instanceof files.ErroPlanilha) throw new RuleError(e.message);
+        throw e;
+      }
+      return planilhaQima(tabela, periodo);
+    }
+    /**
+     * No envio/edição do Acumulado · Inserção com planilha nova: confere ANTES de gravar. Erro por linha bloqueia;
+     * aviso (linha repetida, data fora do período) pede confirmação (409), como as linhas da Correção.
+     */
+    async function conferirPlanilhaNova(req, { tipo, subtipo }) {
+      const b = req.body || {};
+      if (vaiParaQima(tipo, subtipo) && Array.isArray(b.linhas_qima)) return planilhaDaTabela(req);
+      if (!vaiParaQima(tipo, subtipo) || !b.arquivo_id) return null;
+      const arq = await db.get('SELECT nome, arquivo, dono_id, pedido_id FROM solicitacoes_arquivos WHERE id = ?', Number(b.arquivo_id) || 0);
+      if (!arq || arq.dono_id !== req.user.id || arq.pedido_id) throw new RuleError('Planilha inválida. Anexe de novo.');
+      const r = await lerPlanilhaQima(arq, { inicial: isDate(b.data_inicial) ? b.data_inicial : null, final: isDate(b.data_final) ? b.data_final : null });
+      if (r.erros.length) {
+        throw new RuleError(`A planilha tem problemas: ${r.erros.slice(0, 8).join(' ')}${r.erros.length > 8 ? ` (+${r.erros.length - 8} linha(s))` : ''}`);
+      }
+      if (r.avisos.length && !b.confirmar) throw new RuleError(`Aviso: ${r.avisos.join(' ')}`, 409, { avisos: r.avisos });
+      return { linhas: r.linhas.length };
+    }
+    /**
+     * Linhas da tabela da tela (vindas do Excel e talvez corrigidas ali): confere como uma planilha e, se passar,
+     * grava uma planilha .xlsx nova com elas. É essa planilha que vai para o QIMA One e que a Central baixa.
+     */
+    async function planilhaDaTabela(req) {
+      const b = req.body;
+      if (b.linhas_qima.length > 20_000) throw new RuleError('No máximo 20.000 linhas por solicitação.');
+      const cel = (v, n = 200) => (typeof v === 'number' && Number.isFinite(v) ? v : String(v ?? '').slice(0, n));
+      const tabela = [QIMA_COLUNAS, ...b.linhas_qima.map((l) => (Array.isArray(l) ? l : []).slice(0, 8).map((v, i) => cel(v, i === 3 ? 200 : 120)))];
+      const r = planilhaQima(tabela, { inicial: isDate(b.data_inicial) ? b.data_inicial : null, final: isDate(b.data_final) ? b.data_final : null });
+      // a planilha conta o título como linha 1; na tabela da tela a 1ª linha de dados é a 1
+      const daTela = (t) => t.replace(/\b([Ll]inhas? )(\d+)(?: e (\d+))?/g, (_m, p, a, c) => `${p}${a - 1}${c ? ` e ${c - 1}` : ''}`);
+      r.erros = r.erros.map(daTela); r.avisos = r.avisos.map(daTela);
+      if (r.erros.length) {
+        throw new RuleError(`A tabela tem problemas: ${r.erros.slice(0, 8).join(' ')}${r.erros.length > 8 ? ` (+${r.erros.length - 8} linha(s))` : ''}`);
+      }
+      if (r.avisos.length && !b.confirmar) throw new RuleError(`Aviso: ${r.avisos.join(' ')}`, 409, { avisos: r.avisos });
+      // acumulado menor que o anterior (na base ou na própria tabela): só vai com justificativa
+      const daTabela = r.linhas.map((x) => ({ i: x.n - 2, data: x.data, doc: x.doc, cidade: x.cidade, positive: x.positive, declared: x.declared, negative: x.negative, participant: x.participant }));
+      const temBase = !!(await ultimaCarga());
+      const conf = conferirAcumulado(daTabela, temBase ? await baseDosDocs(daTabela.map((x) => x.doc)) : new Map(), { comBase: temBase });
+      const menores = daTabela.map((l, k) => (conf[k].precisa_obs ? fraseMenor(conf[k], l) : null)).filter(Boolean);
+      const justificativa = menores.length ? txt(b.justificativa, 2000) : null;
+      if (menores.length && !justificativa) {
+        throw new RuleError(`${menores.length} linha(s) fora da base de acumulados ou com acumulado menor que o anterior. ${menores.slice(0, 5).join(' ')}${menores.length > 5 ? ` (+${menores.length - 5})` : ''}`, 409, { menor: true, linhas: menores.slice(0, 20) });
+      }
+      const buf = files.xlsx([{ name: 'Acumulado', columns: QIMA_COLUNAS.map((label, i) => ({ label, width: [14, 20, 18, 40, 14, 14, 14, 14][i], ...(i === 0 ? { type: 'date' } : {}) })),
+        rows: r.linhas.map((x) => [x.data, fmtDoc(x.doc), x.cidade, x.nome || '', x.positive, x.declared, x.negative, x.participant]) }]);
+      let nome = path.basename(String(b.planilha_nome || 'acumulado.xlsx')).replace(/.[^.]*$/, '').slice(0, 150) || 'acumulado';
+      nome = `${nome}.xlsx`;
+      const arquivo = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.xlsx`;
+      await arquivos.salvar(arquivo, buf, EXT['.xlsx']);
+      const x = await db.get('INSERT INTO solicitacoes_arquivos (dono_id, nome, arquivo, mime, tamanho) VALUES (?, ?, ?, ?, ?) RETURNING id', req.user.id, nome, arquivo, EXT['.xlsx'], buf.length);
+      b.arquivo_id = x.id;
+      return { linhas: r.linhas.length, justificativa, menores: menores.length };
+    }
+    /** Base de acumulados dos CNPJ/CPF pedidos: Map chavePdr → [{ data, positive, … }] em ordem de data. */
+    async function baseDosDocs(docs) {
+      const unicos = [...new Set(docs)].filter(Boolean);
+      const mapa = new Map();
+      for (let k = 0; k < unicos.length; k += 500) {
+        const lote = unicos.slice(k, k + 500);
+        const ls = await db.all(`SELECT doc, cidade_n, cidade, data, positive, declared, negative, participant FROM solicitacoes_acum_base
+          WHERE doc IN (${lote.map(() => '?').join(', ')}) ORDER BY data`, ...lote);
+        for (const x of ls) { const ch = `${x.doc}|${x.cidade_n}`; if (!mapa.has(ch)) mapa.set(ch, []); mapa.get(ch).push({ ...x, data: String(x.data).slice(0, 10) }); }
+      }
+      return mapa;
+    }
+    const ultimaCarga = () => db.get('SELECT arquivo, linhas, pdrs, ignoradas, por_nome, created_at FROM solicitacoes_acum_cargas ORDER BY id DESC LIMIT 1');
+
+    /** Rota de gravação com uma conferência antes (fora da transação): pre(req) → fn(req, t, resultadoDoPre). */
+    const hp = (pre, fn) => async (req, res) => {
+      try { const p = await pre(req); const out = await db.tx((t) => fn(req, t, p)); res.json(out ?? { ok: true }); } catch (e) { erro(res, e); }
     };
 
     // ------------------------------------------------------------ e-mails (caixa de saída)
@@ -140,6 +229,70 @@ export default {
         erro(res, e);
       }
     });
+
+    // ------------------------------------------------------------ base de acumulados
+    r.get('/central/base', cen, ler(async () => ({ carga: await ultimaCarga() || null })));
+    r.post('/central/base', cen, limitar({ nome: 'base', max: 10, porDia: 40 }), express.raw({ type: () => true, limit: 60 * 1024 * 1024 }), async (req, res) => {
+      try {
+        const nome = path.basename(String(req.query.nome || '')).slice(0, 200);
+        const ext = path.extname(nome).toLowerCase();
+        if (!['.xlsx', '.csv'].includes(ext)) throw new RuleError('Envie a exportação dos Dados acumulados em .xlsx ou .csv.');
+        if (!req.body?.length) throw new RuleError('Arquivo vazio.');
+        let tabela;
+        if (ext === '.xlsx') {
+          const ruim = arquivos.conferir(req.body, EXT['.xlsx']);
+          if (ruim) throw new RuleError(ruim);
+          try { tabela = files.lerXlsx(req.body, { maxLinhas: BASE_MAX_LINHAS + 10 }); } catch (e) { if (e instanceof files.ErroPlanilha) throw new RuleError(e.message); throw e; }
+        } else tabela = lerCsvTabela(req.body);
+        const b = baseDaPlanilha(tabela);
+        await db.tx(async (t) => {
+          await t.run('DELETE FROM solicitacoes_acum_base');
+          for (let k = 0; k < b.linhas.length; k += 1000) {
+            const lote = b.linhas.slice(k, k + 1000);
+            await t.run(`INSERT INTO solicitacoes_acum_base (doc, cidade_n, cidade, nome, data, status, positive, declared, negative, participant)
+              VALUES ${lote.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
+            ...lote.flatMap((x) => [x.doc, chavePdr(x.doc, x.cidade).split('|')[1], x.cidade, x.nome, x.data, x.status || null, x.positive, x.declared, x.negative, x.participant]));
+          }
+          await t.run('INSERT INTO solicitacoes_acum_cargas (arquivo, linhas, pdrs, ignoradas, por_id, por_nome) VALUES (?, ?, ?, ?, ?, ?)', nome, b.linhas.length, b.pdrs, b.ignoradas, req.user.id, req.user.name);
+        });
+        res.json({ carga: await ultimaCarga(), exemplos_ignoradas: b.exemplos });
+      } catch (e) { erro(res, e); }
+    });
+    // PDRs de um CNPJ/CPF na base (cidade e nome), para a tabela preencher sozinha
+    r.get('/acumulado/pdrs', sol, limitar({ nome: 'pdrs', max: 120, porDia: 5000 }), ler(async (req) => {
+      const doc = String(req.query.doc || '').replace(/\D/g, '').slice(0, 14);
+      if (!(doc.length === 11 || doc.length === 14)) return { pdrs: [] };
+      const ls = await db.all(`SELECT DISTINCT ON (cidade_n) cidade, nome, data FROM solicitacoes_acum_base
+        WHERE doc = ? ORDER BY cidade_n, data DESC LIMIT 50`, doc);
+      return { pdrs: ls.map((x) => ({ cidade: x.cidade, nome: x.nome || '', ultima: String(x.data).slice(0, 10) })) };
+    }));
+    // O solicitante confere a tabela enquanto digita: menor que a base / que a data anterior da própria tabela, PDR sem base
+    r.post('/acumulado/conferir', sol, limitar({ nome: 'conferir', max: 120, porDia: 3000 }), ler(async (req) => {
+      const entrada = Array.isArray(req.body?.linhas) ? req.body.linhas.slice(0, 20_000) : [];
+      const linhas = [];
+      entrada.forEach((l, i) => {
+        if (!Array.isArray(l)) return;
+        const [data, doc, cidade, , ...vals] = l;
+        const d = String(doc ?? '').replace(/\D/g, '').slice(0, 14);
+        const v = vals.slice(0, 4);
+        if (!isDate(data) || !d || !String(cidade ?? '').trim() || v.length < 4 || v.some((x) => typeof x !== 'number' || !Number.isFinite(x) || x < 0)) return;
+        linhas.push({ i, data, doc: d, cidade: String(cidade).slice(0, 120), ...Object.fromEntries(CAMPOS_ACUM.map(([c], k) => [c, v[k]])) });
+      });
+      const carga = await ultimaCarga();
+      const conf = conferirAcumulado(linhas, carga ? await baseDosDocs(linhas.map((x) => x.doc)) : new Map(), { comBase: !!carga });
+      return { carga: carga || null, resultado: conf };
+    }));
+
+    // Linhas da planilha para a tabela da tela (Acumulado · Inserção): todas, com o problema de cada uma
+    r.get('/arquivos/:id/qima', ler(async (req) => {
+      const a = await db.get(`SELECT a.nome, a.arquivo, a.dono_id, p.solicitante_id FROM solicitacoes_arquivos a
+        LEFT JOIN solicitacoes_pedidos p ON p.id = a.pedido_id WHERE a.id = ?`, Number(req.params.id) || 0);
+      if (!a || !(a.dono_id === req.user.id || a.solicitante_id === req.user.id)) throw new RuleError('Arquivo não encontrado', 404);
+      const r = await lerPlanilhaQima(a, {});
+      if (!r.todas) return { linhas: [], erros: r.erros, nome: a.nome };
+      return { nome: a.nome, erros: [], linhas: r.todas.map((x) => ({ n: x.n, data: x.data, doc: x.doc, cidade: x.cidade, nome: x.nome,
+        positive: x.positive, declared: x.declared, negative: x.negative, participant: x.participant, problemas: x.problemas })) };
+    }));
 
     r.get('/arquivos/:id', async (req, res) => {
       try {
@@ -204,11 +357,15 @@ export default {
     // ============================================================ SOLICITANTE
     r.get('/meus', sol, ler(async (req) => (await db.all(`${PEDIDOS} WHERE p.solicitante_id = ? ORDER BY p.id DESC`, req.user.id)).map(resumo)));
 
-    r.post('/meus', sol, h(async (req, t) => {
-      const b = req.body || {};
+    const tipoDoCorpo = (b) => {
       const tipo = TIPOS[b.tipo] ? b.tipo : null;
-      if (!tipo) throw new RuleError('Escolha o tipo da solicitação.');
       const subtipo = tipo === 'acumulado' ? (SUBTIPOS[b.subtipo] ? b.subtipo : null) : null;
+      return { tipo, subtipo };
+    };
+    r.post('/meus', sol, hp((req) => conferirPlanilhaNova(req, tipoDoCorpo(req.body || {})), async (req, t, qima) => {
+      const b = req.body || {};
+      const { tipo, subtipo } = tipoDoCorpo(b);
+      if (!tipo) throw new RuleError('Escolha o tipo da solicitação.');
       if (tipo === 'acumulado' && !subtipo) throw new RuleError('Escolha o tipo de acumulado.');
       const { v, linhas, arquivoId } = await lerPedido(t, b, { tipo, subtipo }, req.user);
       if (precisaAnexo(tipo, subtipo) && !arquivoId) throw new RuleError('Falta o anexo Excel.');
@@ -217,7 +374,9 @@ export default {
       await t.run('UPDATE solicitacoes_pedidos SET codigo = ? WHERE id = ?', codigoPedido(id), id);
       if (linhas) await gravarLinhas(t, id, linhas);
       if (arquivoId) await ligarArquivo(t, id, arquivoId);
-      await msg(t, id, 'sistema', req.user, 'Solicitação criada.');
+      if (qima) await t.run("UPDATE solicitacoes_pedidos SET qima_status = 'aguardando', qima_linhas = ?, justificativa = ? WHERE id = ?", qima.linhas, qima.justificativa ?? null, id);
+      if (qima?.justificativa) await msg(t, id, 'solicitante', req.user, `Justificativa — ${qima.menores} linha(s) fora da base ou com acumulado menor que o anterior: ${qima.justificativa}`);
+      await msg(t, id, 'sistema', req.user, qima ? `Solicitação criada. Planilha conferida: ${qima.linhas} linha(s) prontas para importar no QIMA One.` : 'Solicitação criada.');
       const p = await getPedido(t, id);
       await paraCentral(t, p, `Nova solicitação ${p.codigo}`, `<b>Nova solicitação</b><br><br>${p.codigo} · ${tipoLabel(p)}<br>Solicitante: ${esc(p.solicitante_nome)}<br>Projeto: ${esc(p.projeto)}
         ${p.cod_visita ? `<br>Visita: ${esc(p.cod_visita)}` : ''}${p.titulo ? `<br>Título: ${esc(p.titulo)}` : ''}${linhas ? `<br>Linhas: ${linhas.length}` : ''}`);
@@ -230,7 +389,10 @@ export default {
       return p;
     };
 
-    r.put('/meus/:id', sol, h(async (req, t) => {
+    r.put('/meus/:id', sol, hp(async (req) => {
+      const p = await db.get('SELECT tipo, subtipo, solicitante_id FROM solicitacoes_pedidos WHERE id = ?', Number(req.params.id) || 0);
+      return p && p.solicitante_id === req.user.id ? conferirPlanilhaNova(req, p) : null;
+    }, async (req, t, qima) => {
       const p = await meu(t, req);
       if (!EDITAVEIS.includes(p.status)) throw new RuleError('Só dá para editar solicitações pendentes ou devolvidas para correção.');
       const b = req.body || {};
@@ -241,7 +403,10 @@ export default {
         status = 'pendente', updated_at = now() WHERE id = ?`, v.projeto, v.cod_visita, v.id_carga, v.motivo, v.titulo, v.descricao, v.data_inicial, v.data_final, p.id);
       if (linhas) await gravarLinhas(t, p.id, linhas);
       if (arquivoId) await ligarArquivo(t, p.id, arquivoId);
-      const texto = `${eraCorrecao ? 'Solicitação corrigida e reenviada' : 'Solicitação editada'} pelo solicitante${arquivoId ? ' (planilha nova anexada)' : ''}.`;
+      // planilha nova: volta para a fila do QIMA One com a contagem nova
+      if (qima) await t.run("UPDATE solicitacoes_pedidos SET qima_status = 'aguardando', qima_linhas = ?, qima_at = NULL, qima_por = NULL, justificativa = ? WHERE id = ?", qima.linhas, qima.justificativa ?? null, p.id);
+      if (qima?.justificativa) await msg(t, p.id, 'solicitante', req.user, `Justificativa — ${qima.menores} linha(s) fora da base ou com acumulado menor que o anterior: ${qima.justificativa}`);
+      const texto = `${eraCorrecao ? 'Solicitação corrigida e reenviada' : 'Solicitação editada'} pelo solicitante${arquivoId ? ` (planilha nova anexada${qima ? `, ${qima.linhas} linha(s) conferidas` : ''})` : ''}.`;
       await msg(t, p.id, 'solicitante', req.user, texto);
       if (eraCorrecao) await paraCentral(t, p, `${p.codigo} corrigida`, `${esc(p.solicitante_nome)} corrigiu a solicitação <b>${p.codigo}</b> (${tipoLabel(p)}). Ela voltou para Pendentes.`);
       return completo(t, await getPedido(t, p.id));
@@ -326,6 +491,118 @@ export default {
       baixarXlsx(res, `${p.codigo}-correcao.xlsx`, files.xlsx([{ name: p.codigo, columns: [{ label: 'Código da visita', width: 18 }, { label: 'CNPJ / CPF', width: 20 }, { label: 'Data', type: 'date' },
         { label: 'Negativa', width: 12 }, { label: 'Declarada', width: 12 }, { label: 'Positiva', width: 12 }, { label: 'Participante', width: 12 }],
         rows: linhas.map((l) => [l.cod_visita, fmtDoc(l.documento), l.data, l.negativa, l.declarada, l.positiva, l.participante]) }]));
+    }));
+
+    // ------------------------------------------------------------ importação no QIMA One (Acumulado · Inserção)
+    /** Pedido do Acumulado · Inserção com a planilha ativa já conferida (para a prévia e o CSV). */
+    async function qimaDoPedido(id) {
+      const p = await getPedido(db, id);
+      if (!vaiParaQima(p.tipo, p.subtipo)) throw new RuleError('Esta solicitação não vai para o QIMA One (só Acumulado · Inserção).', 404);
+      const arq = await db.get('SELECT nome, arquivo FROM solicitacoes_arquivos WHERE pedido_id = ? AND ativo ORDER BY id DESC LIMIT 1', p.id);
+      if (!arq) throw new RuleError('A solicitação está sem planilha.', 404);
+      return { p, arq, r: await lerPlanilhaQima(arq, { inicial: p.data_inicial, final: p.data_final }) };
+    }
+
+    // Fila para a importação (a extensão do QIMA One vai consumir esta lista)
+    r.get('/central/qima/fila', cen, ler(async () => (await db.all(`${PEDIDOS} WHERE p.qima_status = 'aguardando' AND p.status IN ('pendente','analise')
+      ORDER BY p.id`)).map((p) => ({ id: p.id, codigo: p.codigo, solicitante_nome: p.solicitante_nome, projeto: p.projeto, titulo: p.titulo,
+      data_inicial: p.data_inicial, data_final: p.data_final, linhas: p.qima_linhas, status: p.status, created_at: p.created_at }))));
+
+    // Prévia: o que vai para o QIMA One (primeiras linhas, totais, erros e avisos)
+    r.get('/central/pedidos/:id/qima', cen, ler(async (req) => {
+      const { p, arq, r: x } = await qimaDoPedido(req.params.id);
+      return {
+        status: p.qima_status, importado_em: p.qima_at, importado_por: p.qima_por, planilha: arq.nome,
+        relatorio: typeof p.qima_relatorio === 'string' ? JSON.parse(p.qima_relatorio) : p.qima_relatorio || null,
+        linhas: x.linhas.length, erros: x.erros, avisos: x.avisos, pronto: !x.erros.length,
+        previa: x.linhas.slice(0, 15).map((l) => ({ n: l.n, data: l.data, documento: fmtDoc(l.doc), cidade: l.cidade, nome: l.nome,
+          positivo: l.positive, declarado: l.declared, negativo: l.negative, participante: l.participant })),
+      };
+    }));
+
+    // CSV pronto para o "Importar" dos Dados acumulados do QIMA One (UTF-8, ";", ordem do modelo)
+    r.get('/central/pedidos/:id/qima.csv', cen, ler(async (req, res) => {
+      const { p, r: x } = await qimaDoPedido(req.params.id);
+      if (x.erros.length) throw new RuleError(`A planilha tem problemas e não gera o CSV: ${x.erros.slice(0, 5).join(' ')}`);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${p.codigo}-qimaone.csv"`);
+      res.send(Buffer.from(x.csv, 'utf8'));
+    }));
+
+    // Resultado da importação, enviado pela extensão do QIMA One: o HUB monta o relatório (regras em regras.js),
+    // marca como importado e deixa a solicitação Em análise. Quem decide (concluir ou devolver para correção) é a Central,
+    // pelo painel da extensão (rota /qima/decisao abaixo) ou pelos botões normais do pedido no HUB.
+    // Corpo: { aviso_previa, importadas: [linhas do QIMA One criadas agora], historico: [todas as linhas dos PDRs da planilha] }
+    // Devolve o relatório e a sugestão: "correcao" se houver valor menor que o anterior ou linha que não entrou; senão "feito".
+    r.post('/central/pedidos/:id/qima/resultado', cen, hp(async (req) => {
+      const { p, r: x } = await qimaDoPedido(req.params.id);
+      if (x.erros.length) throw new RuleError('A planilha desta solicitação tem problemas; não dá para registrar a importação.');
+      const b = req.body || {};
+      const lista = (v, max) => (Array.isArray(v) ? v.slice(0, max).map(linhaDoQima).filter(Boolean) : []);
+      const importadas = lista(b.importadas, 25_000);
+      const historico = lista(b.historico, 50_000);
+      if (!importadas.length && !Array.isArray(b.importadas)) throw new RuleError('Envie as linhas importadas.');
+      const rel = relatorioQima({ planilha: x.linhas, importadas, historico: historico.length ? historico : importadas, avisoPrevia: txt(b.aviso_previa, 600) });
+      return { p, rel, texto: textoRelatorio(rel) };
+    }, async (req, t, { p, rel, texto }) => {
+      const atual = await getPedido(t, p.id);
+      if (atual.status === 'cancelado') throw new RuleError('Solicitação cancelada pelo solicitante.');
+      const por = `${req.user.name}${req.extTokenId ? ' (extensão)' : ''}`;
+      await t.run(`UPDATE solicitacoes_pedidos SET qima_status = 'importado', qima_at = now(), qima_por = ?, qima_relatorio = ?::jsonb, updated_at = now() WHERE id = ?`,
+        por, JSON.stringify(rel), p.id);
+      await msg(t, p.id, 'sistema', req.user, `Importada no QIMA One por ${por}. Relatório pronto; a central decide se conclui ou devolve para correção.`);
+      // sai de Pendentes: fica Em análise com quem importou, até a decisão
+      if (atual.status === 'pendente') {
+        await t.run("UPDATE solicitacoes_pedidos SET status = 'analise', responsavel_id = ?, responsavel_nome = ?, updated_at = now() WHERE id = ?", req.user.id, req.user.name, p.id);
+      }
+      const sugestao = rel.total_erros || rel.nao_encontradas.length ? 'correcao' : 'feito';
+      return { ok: true, codigo: atual.codigo, relatorio: rel, texto, sugestao };
+    }));
+
+    // Decisão da Central depois da importação: "feito" (conclui) ou "correcao" (devolve ao solicitante).
+    // O relatório gravado vai para a conversa e por e-mail; na correção ele é a explicação do que arrumar.
+    r.post('/central/pedidos/:id/qima/decisao', cen, h(async (req, t) => {
+      const p = await getPedido(t, req.params.id);
+      if (!vaiParaQima(p.tipo, p.subtipo)) throw new RuleError('Esta solicitação não vai para o QIMA One.', 404);
+      if (p.qima_status !== 'importado' || !p.qima_relatorio) throw new RuleError('Esta solicitação ainda não foi importada no QIMA One.');
+      if (!['pendente', 'analise'].includes(p.status)) throw new RuleError(`A solicitação já está em "${STATUS[p.status]}".`);
+      const decisao = req.body?.status === 'correcao' ? 'correcao' : req.body?.status === 'feito' ? 'feito' : null;
+      if (!decisao) throw new RuleError('Escolha concluir ou devolver para correção.');
+      const rel = typeof p.qima_relatorio === 'string' ? JSON.parse(p.qima_relatorio) : p.qima_relatorio;
+      const texto = textoRelatorio(rel);
+      const nota = txt(req.body?.mensagem, 2000);
+      const por = `${req.user.name}${req.extTokenId ? ' (extensão)' : ''}`;
+      const resumo = `Importada no QIMA One: ${rel.contagem.importadas} de ${rel.contagem.enviadas} linha(s)${rel.total_erros ? ` · ${rel.total_erros} valor(es) menor(es) que o anterior` : ''}${rel.total_saltos ? ` · ${rel.total_saltos} salto(s) grande(s)` : ''}${rel.nao_encontradas.length ? ` · ${rel.nao_encontradas.length} linha(s) não entraram` : ''}.`;
+      const obs = decisao === 'correcao'
+        ? `${nota ? `${nota}\n\n` : ''}Corrija a planilha conforme o relatório da importação (na conversa) e reenvie. ${resumo}`
+        : `${nota ? `${nota}\n\n` : ''}${resumo} Veja o relatório na conversa.`;
+      await t.run(`UPDATE solicitacoes_pedidos SET status = ?, obs_central = ?, responsavel_id = ?, responsavel_nome = ?,
+        concluido_at = ${decisao === 'feito' ? 'now()' : 'NULL'}, updated_at = now() WHERE id = ?`, decisao, obs, req.user.id, req.user.name, p.id);
+      await msg(t, p.id, 'central', req.user, nota ? `${nota}\n\n${texto}` : texto);
+      await msg(t, p.id, 'sistema', req.user, decisao === 'feito' ? `Concluída por ${por}.` : `Devolvida para correção por ${por}.`);
+      const corpo = `${nota ? `${esc(nota).replace(/\n/g, '<br>')}<br><br>` : ''}${esc(texto).replace(/\n/g, '<br>')}`;
+      if (decisao === 'feito') {
+        await paraSolicitante(t, p, `${p.codigo} importada no QIMA One`, `Olá ${esc(p.solicitante_nome)},<br><br>Sua planilha da solicitação <b>${p.codigo}</b> (${tipoLabel(p)}) foi importada no QIMA One e a solicitação foi concluída.<br><br>${corpo}`);
+      } else {
+        await paraSolicitante(t, p, `${p.codigo} precisa de correção`, `Olá ${esc(p.solicitante_nome)},<br><br>A planilha da solicitação <b>${p.codigo}</b> (${tipoLabel(p)}) foi importada no QIMA One, mas a conferência encontrou problemas.
+          Corrija a planilha e reenvie pelo HUB.<br><br>${corpo}`);
+      }
+      return { ok: true, codigo: p.codigo, status: decisao };
+    }));
+
+    // Marca como importado no QIMA One (ou volta para a fila)
+    r.post('/central/pedidos/:id/qima', cen, h(async (req, t) => {
+      const p = await getPedido(t, req.params.id);
+      if (!vaiParaQima(p.tipo, p.subtipo)) throw new RuleError('Esta solicitação não vai para o QIMA One.', 404);
+      if (p.status === 'cancelado') throw new RuleError('Solicitação cancelada pelo solicitante.');
+      const novo = req.body?.status === 'aguardando' ? 'aguardando' : 'importado';
+      if (novo === p.qima_status) throw new RuleError(novo === 'importado' ? 'Já está marcada como importada.' : 'Já está na fila.');
+      await t.run(`UPDATE solicitacoes_pedidos SET qima_status = ?, qima_at = ${novo === 'importado' ? 'now()' : 'NULL'}, qima_por = ?, updated_at = now() WHERE id = ?`,
+        novo, novo === 'importado' ? req.user.name : null, p.id);
+      await msg(t, p.id, 'sistema', req.user, novo === 'importado'
+        ? `Importada no QIMA One por ${req.user.name}${p.qima_linhas ? ` (${p.qima_linhas} linha(s))` : ''}.`
+        : `Voltou para a fila de importação do QIMA One (${req.user.name}).`);
+      return completo(t, await getPedido(t, p.id));
     }));
 
     r.get('/central/exportar', cen, ler(async (_req, res) => {

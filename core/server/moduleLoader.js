@@ -11,6 +11,7 @@ import { pushPorEmail } from './lib/app.js';
 import { contar } from './lib/seguranca.js';
 import { createZip } from './lib/zip.js';
 import { buildXlsx } from './lib/xlsx.js';
+import { lerXlsx, serieParaData, ErroPlanilha } from './lib/lerXlsx.js';
 import { aiParaModulo } from './lib/ai.js';
 import { arquivosDoModulo } from './lib/arquivos.js';
 import registro from '../../modules/registro.js';
@@ -43,8 +44,11 @@ function makeContext(key) {
     key,
     /** Fotos e anexos: Supabase Storage (privado) ou, em desenvolvimento, a pasta local. Veja lib/arquivos.js. */
     arquivos: arquivosDoModulo(key, filesDir),
-    /** Geração de arquivos para download: ZIP e planilha Excel. */
-    files: { zip: createZip, xlsx: buildXlsx },
+    /**
+     * Arquivos: gerar ZIP e planilha Excel para download; ler a 1ª aba de um .xlsx enviado (lerXlsx → linhas;
+     * datas vêm como número: serieParaData). Erro de leitura é ErroPlanilha (mensagem pronta para a pessoa).
+     */
+    files: { zip: createZip, xlsx: buildXlsx, lerXlsx, serieParaData, ErroPlanilha },
     /** Leitura de documentos por IA (configurada no Admin; sem provedor ou desligada = modo manual). */
     ai: aiParaModulo(key),
     /** Middleware: exige o papel no módulo ('solicitante' | 'central'). */

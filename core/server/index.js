@@ -7,7 +7,7 @@ import { pg } from './pg.js';
 import { migrarNucleo } from './schema.js';
 import {
   a, loadUser, requireAuth, requireAdmin, createSession, destroySession,
-  verifyPasswordAsync, gastarTempoDeSenha, encerrarSessoes, criarTokenApp, revogarTokenApp, aparelhosDoUsuario, desconectarAparelho, hashPassword, cleanExpiredSessions,
+  verifyPasswordAsync, gastarTempoDeSenha, encerrarSessoes, criarTokenApp, criarTokenExtensao, revogarTokenApp, aparelhosDoUsuario, desconectarAparelho, hashPassword, cleanExpiredSessions,
 } from './auth.js';
 import {
   ipDe, semCache, cabecalhosSeguros, verificarOrigem, limitePorIp, bloqueio, contar, zerar, limparLimites, REGRAS, chavesLogin,
@@ -107,6 +107,36 @@ app.post('/api/auth/app/login', a(async (req, res) => {
 }));
 
 app.post('/api/auth/app/logout', requireAuth, a(async (req, res) => { await revogarTokenApp(req); res.json({ ok: true }); }));
+
+// ---------- Extensão do QIMA One (importação dos Acumulados) ----------
+// O token é gerado no SITE, por quem é da Central do Solicitações, e colado na extensão (a extensão nunca vê a senha).
+const soSite = (req, res, next) => (req.appTokenId || req.extTokenId ? res.status(403).json({ error: 'Disponível só no site.' }) : next());
+const centralSolicitacoes = async (userId) => !!(await pg.get(`SELECT 1 FROM user_modules um JOIN modules m ON m.key = um.module_key
+  WHERE um.user_id = ? AND um.module_key = 'solicitacoes' AND um.role IN ('central','ambos') AND m.enabled AND m.status = 'ativo'`, userId));
+app.get('/api/auth/ext/status', requireAuth, soSite, a(async (req, res) => {
+  const t = await pg.get("SELECT created_at, ultimo_uso, expira_em FROM app_tokens WHERE user_id = ? AND escopo = 'qima' AND expira_em > now()", req.user.id);
+  res.json({ pode: await centralSolicitacoes(req.user.id), conectada: !!t, ...(t || {}) });
+}));
+app.post('/api/auth/ext/conectar', requireAuth, soSite, a(async (req, res) => {
+  if (!(await centralSolicitacoes(req.user.id))) return res.status(403).json({ error: 'A extensão é para quem é da Central do Solicitações.' });
+  const t = await criarTokenExtensao(req.user.id, { ip: ipDe(req) });
+  await auditar('extensao_conectada', { usuario: req.user, ip: ipDe(req) });
+  res.json(t);
+}));
+app.post('/api/auth/ext/desconectar', requireAuth, soSite, a(async (req, res) => {
+  await pg.run("DELETE FROM app_tokens WHERE user_id = ? AND escopo = 'qima'", req.user.id);
+  await auditar('extensao_desconectada', { usuario: req.user, ip: ipDe(req) });
+  res.json({ ok: true });
+}));
+// chamadas da própria extensão (com o token dela)
+app.get('/api/auth/ext/eu', requireAuth, a(async (req, res) => {
+  if (!req.extTokenId) return res.status(403).json({ error: 'Só para a extensão.' });
+  res.json({ nome: req.user.name, email: req.user.email, central: await centralSolicitacoes(req.user.id) });
+}));
+app.post('/api/auth/ext/sair', requireAuth, a(async (req, res) => {
+  if (req.extTokenId) await pg.run('DELETE FROM app_tokens WHERE id = ?', req.extTokenId);
+  res.json({ ok: true });
+}));
 app.post('/api/auth/app/logout-all', requireAuth, a(async (req, res) => {
   await encerrarSessoes(req.user.id, null);
   await auditar('app_logout_todos', { usuario: req.user, ip: ipDe(req) });

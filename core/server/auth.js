@@ -57,10 +57,24 @@ export async function criarTokenApp(userId, { dispositivo = null, ip = null } = 
   return { token, expira_em: new Date(Date.now() + APP_MS).toISOString() };
 }
 
+/**
+ * Token da extensão do QIMA One: só vale nas rotas da fila de importação do Solicitações (veja EXT_ROTAS).
+ * Cada pessoa tem um por vez: gerar outro desconecta o anterior.
+ */
+export async function criarTokenExtensao(userId, { ip = null } = {}) {
+  await pg.run("DELETE FROM app_tokens WHERE user_id = ? AND escopo = 'qima'", userId);
+  const token = `qha_${crypto.randomBytes(32).toString('base64url')}`;
+  await pg.run(`INSERT INTO app_tokens (user_id, token_hash, dispositivo, ip, expira_em, escopo) VALUES (?, ?, 'Extensão QIMA One', ?, now() + interval '30 days', 'qima')`,
+    userId, hashSessao(token), ip);
+  return { token, expira_em: new Date(Date.now() + APP_MS).toISOString() };
+}
+/** Rotas que o token da extensão pode chamar (todo o resto responde 403). */
+export const EXT_ROTAS = /^\/api\/(m\/solicitacoes\/central\/(qima\/fila|pedidos\/\d{1,9}\/qima(\.csv|\/resultado|\/decisao)?)|auth\/ext\/(eu|sair))$/;
+
 /** Aparelhos com o app conectado (para a tela "Meus aparelhos"). */
 export function aparelhosDoUsuario(userId) {
   return pg.all(`SELECT id, dispositivo, created_at, ultimo_uso, expira_em FROM app_tokens
-    WHERE user_id = ? AND expira_em > now() ORDER BY ultimo_uso DESC`, userId);
+    WHERE user_id = ? AND escopo = 'app' AND expira_em > now() ORDER BY ultimo_uso DESC`, userId);
 }
 /** Desconecta um aparelho da própria pessoa. */
 export async function desconectarAparelho(userId, id) {
@@ -103,7 +117,8 @@ export async function destroySession(req, res) {
 
 /** Middleware global: popula req.user se houver sessão válida (só nas rotas da API). */
 export const loadUser = a(async (req, _res, next) => {
-  const sid = parseCookies(req)[COOKIE];
+  // Pedido com código (app ou extensão) vale pelo código, mesmo que o navegador mande junto o cookie do site
+  const sid = bearerDe(req) ? null : parseCookies(req)[COOKIE];
   if (sid) {
     const agora = Date.now();
     const s = await pg.get(`
@@ -123,19 +138,24 @@ export const loadUser = a(async (req, _res, next) => {
   }
   const bearer = !req.user && bearerDe(req);
   if (bearer) {
-    const t = await pg.get(`SELECT t.id, t.ultimo_uso, u.id AS uid, u.name, u.email
+    const t = await pg.get(`SELECT t.id, t.ultimo_uso, t.escopo, u.id AS uid, u.name, u.email
       FROM app_tokens t JOIN users u ON u.id = t.user_id
       WHERE t.token_hash = ? AND t.expira_em > now() AND t.created_at > now() - interval '${APP_MAX_DIAS} days' AND u.active`, hashSessao(bearer));
     if (t) {
-      // O app é só do lado Solicitante: o token dele nunca vale como administrador (nem como Central, veja moduleLoader)
+      // Nenhum token vale como administrador. O do app é só lado Solicitante (veja moduleLoader);
+      // o da extensão só entra nas rotas da fila do QIMA One (EXT_ROTAS, conferido logo abaixo).
       req.user = { id: t.uid, name: t.name, email: t.email, is_admin: false };
-      req.appTokenId = t.id;
+      if (t.escopo === 'qima') req.extTokenId = t.id; else req.appTokenId = t.id;
       // renova a validade (no máximo 1 vez por hora, para não gravar a cada pedido), sem passar do limite de 90 dias
       if (Date.now() - new Date(String(t.ultimo_uso).replace(' ', 'T').replace(/(\d)$/, '$1Z')).getTime() > 3600_000) {
         await pg.run(`UPDATE app_tokens SET ultimo_uso = now(),
           expira_em = LEAST(now() + interval '30 days', created_at + interval '${APP_MAX_DIAS} days') WHERE id = ?`, t.id);
       }
     }
+  }
+  // token da extensão fora das rotas dela: recusado (não vale nem para ler o próprio perfil)
+  if (req.extTokenId && !EXT_ROTAS.test(req.originalUrl.split('?')[0])) {
+    return _res.status(403).json({ error: 'O acesso da extensão vale só para a fila de importação do QIMA One.' });
   }
   next();
 });
