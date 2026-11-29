@@ -177,3 +177,9 @@
 .sl-tr-alerta td:first-child { box-shadow: inset 3px 0 0 #e0a800; }
 .sl-amarelo { color: #a16207; }
 .sl-avisos-linhas li.sl-li-alerta { color: #8a5a00; }
+
+/* referência de cada valor do Acumulado (anterior / seguinte na base) */
+.sl-acum-ref { font-size: 10.5px; line-height: 1.2; margin-top: 2px; text-align: right; color: var(--muted, #667085); white-space: nowrap; cursor: help; }
+.sl-acum-ref.sl-ref-alto { color: #067647; }
+.sl-acum-ref.sl-ref-igual { color: #475467; }
+.sl-acum-ref.sl-ref-baixo { color: #b42318; font-weight: 600; }

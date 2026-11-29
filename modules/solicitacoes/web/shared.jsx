@@ -175,6 +175,35 @@ function dicaAlerta(r, k, l) {
   if (!r || !(k in (r.salto || {}))) return '';
   return `Cresceu ${dec2((decimal(l[k]) || 0) - r.salto[k])} sobre a base em ${dBrA(r.base_anterior.data)} (${dec2(r.salto[k])}): confira`;
 }
+/**
+ * Referência de cada valor (sempre, mesmo quando está tudo certo): o registro anterior (base ou linha da tabela,
+ * o de valor maior, que é o piso), o seguinte na base, a faixa aceita e a diferença. curta = linha embaixo da célula; titulo = ao passar o mouse.
+ */
+function refValor(r, k, l, linhas) {
+  if (!r) return null;
+  const v = decimal(l[k]);
+  const dc = (iso) => dBrA(iso).slice(0, 5);
+  let ant = r.base_anterior ? { valor: r.base_anterior[k], data: r.base_anterior.data, onde: 'base' } : null;
+  const pa = r.planilha_anterior;
+  // o piso é o MAIOR entre o anterior da base e a linha anterior da tabela (os dois valem)
+  if (pa) { const x = decimal(linhas[pa.i]?.[k]); if (x !== null && !Number.isNaN(x) && (!ant || x > ant.valor || (x === ant.valor && pa.data > ant.data))) ant = { valor: x, data: pa.data, onde: `linha ${pa.i + 1}` }; }
+  const pos = r.base_posterior ? { valor: r.base_posterior[k], data: r.base_posterior.data } : null;
+  if (!ant && !pos) return { curta: r.sem_base ? '' : 'sem histórico', titulo: r.sem_base ? '' : 'Sem registro na base antes nem depois desta data' };
+  const t = [];
+  if (ant) t.push(`Anterior (${ant.onde}, ${dBrA(ant.data)}): ${dec2(ant.valor)}`);
+  else t.push('Sem registro anterior a esta data');
+  if (pos) t.push(`Seguinte (base, ${dBrA(pos.data)}): ${dec2(pos.valor)}`);
+  t.push(`Aceito: ${ant ? `de ${dec2(ant.valor)}` : 'qualquer valor'}${pos ? ` até ${dec2(pos.valor)}` : ' para cima'}`);
+  let curta = '';
+  let tom = '';
+  if (ant && v !== null && !Number.isNaN(v)) {
+    const d = v - ant.valor;
+    t.push(`Diferença sobre o anterior: ${d > 0 ? '+' : d < 0 ? '−' : ''}${dec2(Math.abs(d))}`);
+    curta = d > 0 ? `▲ ${dec2(d)} · ${dc(ant.data)}` : d < 0 ? `▼ ${dec2(-d)} · ${dc(ant.data)}` : `= igual a ${dc(ant.data)}`;
+    tom = d < 0 ? 'baixo' : d === 0 ? 'igual' : 'alto';
+  } else if (pos) curta = `até ${dec2(pos.valor)} · ${dc(pos.data)}`;
+  return { curta, titulo: t.join('\n'), tom };
+}
 /** Linhas da tabela no formato do envio: [data, doc, cidade, nome, positive, declared, negative, participant] */
 const linhasParaEnvio = (ls, vazioComo = '', semBrancas = false) => (semBrancas ? ls.filter((l) => !acumEmBranco(l)) : ls).map((l) => [l.data, so(l.doc), l.cidade.trim(), l.nome.trim(), ...ACUM_VALORES.map(([k]) => { const n = decimal(l[k]); return n === null || Number.isNaN(n) ? vazioComo : n; })]);
 
@@ -327,10 +356,15 @@ function TabelaAcumulado({ api, linhas, setLinhas, conf = [], temBase = false })
                     )}
                   </td>
                   <td><input className="sl-acum-nome" value={l.nome} onChange={(e) => set(i, 'nome', e.target.value)} onPaste={colar(i, 'nome')} placeholder="Nome do PDR" /></td>
-                  {ACUM_VALORES.map(([k]) => (
-                    <td key={k}><input className={`num ${cls(k)}`} title={dicaVermelho(r, k) || dicaAlerta(r, k, l) || undefined} inputMode="decimal" value={l[k]} placeholder="0,00"
-                      onChange={(e) => set(i, k, e.target.value)} onPaste={colar(i, k)} onBlur={() => { if (valorOk(l[k])) set(i, k, dec2(decimal(l[k]))); }} /></td>
-                  ))}
+                  {ACUM_VALORES.map(([k]) => {
+                    const ref = refValor(r, k, l, linhas);
+                    const titulo = [dicaVermelho(r, k) || dicaAlerta(r, k, l), ref?.titulo].filter(Boolean).join('\n\n') || undefined;
+                    return (
+                      <td key={k} title={titulo}><input className={`num ${cls(k)}`} inputMode="decimal" value={l[k]} placeholder="0,00"
+                        onChange={(e) => set(i, k, e.target.value)} onPaste={colar(i, k)} onBlur={() => { if (valorOk(l[k])) set(i, k, dec2(decimal(l[k]))); }} />
+                        {ref?.curta && <div className={`sl-acum-ref ${ref.tom ? `sl-ref-${ref.tom}` : ''}`}>{ref.curta}</div>}</td>
+                    );
+                  })}
                   <td><button type="button" className="sl-x" onClick={() => setLinhas((ls) => ls.filter((_, j) => j !== i))} title="Tirar linha"><Trash2 size={15} /></button></td>
                 </tr>
               );
