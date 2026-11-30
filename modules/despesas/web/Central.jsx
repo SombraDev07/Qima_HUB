@@ -142,7 +142,11 @@ function NotaAnalise({ module, api, cfg, nota, indice, aberto, onReload }) {
         <div className="muted small">{n.codigo} · {n.tipo || 'sem tipo'} · {n.centro_custo || 'sem centro'}{n.editado_central && ' · editada pela central'}</div>
         <div className="small">{n.motivo}</div>
         <Alertas itens={n.alertas} ocultar={['duplicada']} />
-        {n.ia_obs && <div className="dp-info small">IA: {n.ia_obs}</div>}
+        {n.ia_obs && (
+          <div className="dp-info small">
+            {n.ia_status === 'ok' ? <><b>Observação da IA, não verificada</b> (pode repetir texto escrito no próprio documento): “{String(n.ia_obs).slice(0, 200)}”</> : <>IA: {n.ia_obs}</>}
+          </div>
+        )}
 
         {editar ? <EditarDados nota={n} cfg={cfg} onSave={salvar} onCancel={() => setEditar(false)} busy={busy} /> : (
           <>
@@ -246,8 +250,22 @@ function PedidoCentral({ module, api }) {
   const aberto = p.status !== 'cancelado';
 
   const aprovarTudo = async () => {
-    if (await confirmar({ titulo: 'Aprovar todas as notas pendentes?', mensagem: `As notas que estão aguardando em ${p.codigo} serão aprovadas pelo valor informado.`, confirmar: 'Aprovar todas' })
-      && await run(() => api.post(`/central/pedidos/${p.id}/aprovar-tudo`), 'Notas aprovadas')) load();
+    // mesma lista do servidor (PEDEM_CONFIRMACAO em server/regras.js)
+    const graves = ['duplicada', 'valor_alterado', 'data_alterada', 'cnpj_alterado', 'nf_alterada'];
+    const comAlerta = p.notas.filter((n) => n.status === 'aguardando' && n.alertas.some((a) => graves.includes(a.tipo)));
+    const base_ = `As notas que estão aguardando em ${p.codigo} serão aprovadas pelo valor informado.`;
+    const opcoes = comAlerta.length
+      ? {
+        titulo: `Aprovar mesmo com ${comAlerta.length} nota(s) com alerta?`,
+        mensagem: <>{base_}<br /><br />Confira antes:{comAlerta.map((n) => (
+          <span key={n.id}><br /><b>{n.codigo}</b>: {n.alertas.filter((a) => graves.includes(a.tipo)).map((a) => a.texto).join('; ')}</span>
+        ))}</>,
+        confirmar: 'Conferi, aprovar todas', perigo: true,
+      }
+      : { titulo: 'Aprovar todas as notas pendentes?', mensagem: base_, confirmar: 'Aprovar todas' };
+    if (!(await confirmar(opcoes))) return;
+    await run(() => api.post(`/central/pedidos/${p.id}/aprovar-tudo`, { notas_com_alerta: comAlerta.map((n) => n.id) }), 'Notas aprovadas');
+    load(); // também quando o servidor recusa: um alerta pode ter surgido depois que a tela foi aberta
   };
   const reprovarTudo = async () => {
     const motivo = await perguntar({ titulo: 'Recusar todas as notas pendentes?', mensagem: 'O colaborador verá o motivo e poderá enviar outras fotos.', label: 'Motivo', obrigatorio: true, confirmar: 'Recusar todas', perigo: true });
@@ -257,6 +275,7 @@ function PedidoCentral({ module, api }) {
   const taxaNum = valorTaxa(taxa);
   const pagar = async (data) => {
     if (data && taxaNum === null) { toast('Taxa inválida. Use só números, ex.: 2,50'); return; }
+    if (data && p.pix_anterior && !(await confirmar(confirmacaoDeTroca(p)))) return;
     const corpo = data ? { pago_em: data, taxa: taxaNum, taxa_obs: taxaObs } : { pago_em: null };
     if (await run(() => api.post(`/central/pedidos/${p.id}/pagamento`, corpo), data ? 'Pagamento registrado' : 'Pagamento desfeito')) { setTaxa(''); setTaxaObs(''); load(); }
   };
@@ -290,6 +309,7 @@ function PedidoCentral({ module, api }) {
           </div>
         </div>
         {p.obs_solicitante && <div className="dp-info small"><b>Obs. do colaborador:</b> {p.obs_solicitante}</div>}
+        {p.pix_anterior && <div className="dp-alerta dp-alerta-red"><AlertTriangle size={12} /> {textoDaTroca(p)}</div>}
         <div className="dp-obs-edit">
           <Field label="Observação da central (o colaborador vê)"><textarea rows={2} value={obs} onChange={(e) => setObs(e.target.value)} disabled={!aberto} /></Field>
           {aberto && <Button variant="outline" className="btn-sm" onClick={salvarObs} disabled={busy || obs === (p.obs_central || '')}>Salvar observação</Button>}
@@ -324,6 +344,13 @@ function PedidoCentral({ module, api }) {
   );
 }
 
+const textoDaTroca = (p) => `Chave PIX diferente da ${p.pix_anterior.pago ? 'do último reembolso pago' : 'de um pedido anterior'} (${p.pix_anterior.codigo}: ${p.pix_anterior.tipo} ${p.pix_anterior.chave}).`;
+const confirmacaoDeTroca = (p) => ({
+  titulo: `A chave PIX de ${p.solicitante_nome} mudou`,
+  mensagem: `${textoDaTroca(p)} Agora: ${p.pix_tipo} ${p.pix_chave}. Confirme a troca com a própria pessoa, por outro canal, antes de pagar.`,
+  confirmar: 'Conferi, registrar pagamento', perigo: true,
+});
+
 // =========================================================================== financeiro
 function Financeiro({ module, api }) {
   const navigate = useNavigate();
@@ -333,6 +360,7 @@ function Financeiro({ module, api }) {
   const [ate, setAte] = useState('');
   const [run, busy] = useAction();
   const toast = useToast();
+  const confirmar = useConfirm();
   const load = () => api.get('/central/pedidos').then(setLista);
   useEffect(() => { load(); }, []);
 
@@ -342,7 +370,10 @@ function Financeiro({ module, api }) {
   const total = vis.reduce((s, p) => s + p.total_aprovado, 0);
   const pagos = aba === 'pagos';
   const totalTaxa = vis.reduce((s, p) => s + (p.pagamento_taxa || 0), 0);
-  const pagar = async (p) => { if (await run(() => api.post(`/central/pedidos/${p.id}/pagamento`, { pago_em: todayISO() }), `${p.codigo} marcado como pago`)) load(); };
+  const pagar = async (p) => {
+    if (p.pix_anterior && !(await confirmar(confirmacaoDeTroca(p)))) return;
+    if (await run(() => api.post(`/central/pedidos/${p.id}/pagamento`, { pago_em: todayISO() }), `${p.codigo} marcado como pago`)) load();
+  };
   const exportUrl = `/api/m/${module.key}/central/exportar?${new URLSearchParams({ status: aba, ...(de ? { de } : {}), ...(ate ? { ate } : {}) })}`;
 
   return (
@@ -369,7 +400,8 @@ function Financeiro({ module, api }) {
                 <tr key={p.id}>
                   <td className="cell-strong"><button className="dp-link" onClick={() => navigate(`/m/${module.key}/central/pedido/${p.id}`)}>{p.codigo}</button></td>
                   <td>{p.solicitante_nome}</td>
-                  <td className="small">{p.pix_tipo}: <b>{p.pix_chave}</b> <button className="dp-link" title="Copiar" onClick={() => { navigator.clipboard?.writeText(p.pix_chave); toast('Chave PIX copiada'); }}><Copy size={12} /></button></td>
+                  <td className="small">{p.pix_tipo}: <b>{p.pix_chave}</b> <button className="dp-link" title="Copiar" onClick={() => { navigator.clipboard?.writeText(p.pix_chave); toast('Chave PIX copiada'); }}><Copy size={12} /></button>
+                    {!p.pago_em && p.pix_anterior && <div className="dp-alerta dp-alerta-red" title={textoDaTroca(p)}><AlertTriangle size={12} /> Chave PIX mudou</div>}</td>
                   <td>{fmtDateTime(p.analisado_at)}</td>
                   <td>{p.n_ok}/{p.n_notas} <PedidoBadge s={p.status} /></td>
                   <td className="num cell-strong">{money(p.total_aprovado)}</td>

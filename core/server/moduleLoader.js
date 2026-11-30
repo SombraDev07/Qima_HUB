@@ -61,10 +61,11 @@ function makeContext(key) {
      *   r.post('/notas', sol, limitar({ nome: 'envio', max: 40, janelaMin: 10, porDia: 100 }), express.raw(...), ...)
      * max/janelaMin seguram rajadas; porDia é o teto do dia (dia do calendário em Brasília), por pessoa e por sistema.
      * Tentativa recusada também conta (quem insiste em mandar arquivo errado esgota a cota).
+     * porDiaTotal é o teto do dia somando todas as pessoas (segura custo mesmo com muitas contas).
      */
-    limitar: ({ nome, max, janelaMin = 10, porDia = null }) => a(async (req, res, next) => {
+    limitar: ({ nome, max, janelaMin = 10, porDia = null, porDiaTotal = null }) => a(async (req, res, next) => {
+      const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
       if (porDia) {
-        const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
         const nDia = await contar(`uso:${key}:${nome}:dia:${hoje}:${req.user.id}`, { max: porDia, janelaMin: 1440, bloqueioMin: 1 });
         if (nDia > porDia) {
           res.setHeader('Retry-After', 3600);
@@ -73,6 +74,15 @@ function makeContext(key) {
       }
       const n = await contar(`uso:${key}:${nome}:${req.user.id}`, { max, janelaMin, bloqueioMin: 1 });
       if (n > max) { res.setHeader('Retry-After', janelaMin * 60); return res.status(429).json({ error: `Muitos envios em pouco tempo. Aguarde alguns minutos e tente de novo.` }); }
+      // por último: o que já foi barrado pelos limites da pessoa não gasta a cota de todos
+      if (porDiaTotal) {
+        const nTotal = await contar(`uso:${key}:${nome}:dia:${hoje}:todos`, { max: porDiaTotal, janelaMin: 1440, bloqueioMin: 1 });
+        if (nTotal > porDiaTotal) {
+          res.setHeader('Retry-After', 3600);
+          console.warn(`[limite] ${key}/${nome}: teto diário de todos (${porDiaTotal}) atingido`);
+          return res.status(429).json({ error: 'O sistema atingiu o limite de envios de hoje. Tente amanhã ou fale com a Central.' });
+        }
+      }
       next();
     }),
     /** Postgres: await db.get / db.all / db.run / db.tx(async (t) => …). */

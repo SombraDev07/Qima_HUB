@@ -5,7 +5,10 @@
 //   - fotos: no máximo 50 megapixels e 12.000 px de lado (uma "bomba de pixels" de 400 KB viraria GBs de memória ao abrir);
 //   - PDF: sem JavaScript, ação de abrir programa, arquivo embutido ou formulário dinâmico;
 //   - Excel .xlsx: ZIP de planilha de verdade e SEM macro; .xls (formato antigo): sem macro.
-// O servidor nunca descompacta nem decodifica o arquivo por inteiro aqui: só lê cabeçalhos.
+// O servidor não decodifica o arquivo por inteiro aqui: lê cabeçalhos e, no PDF, descompacta só os "object streams"
+// (onde um leitor também encontra objetos), com limite de tamanho.
+
+import zlib from 'node:zlib';
 
 export const MAX_MEGAPIXELS = 50;
 export const MAX_LADO = 12000;
@@ -79,6 +82,43 @@ export function nomesNoZip(b) {
 
 // Recursos de PDF que executam algo ao abrir (no Acrobat ou no navegador). Planilha de nota/passagem não precisa de nada disso.
 const PDF_PERIGOSO = /\/(JavaScript|JS|Launch|EmbeddedFile|EmbeddedFiles|RichMedia|XFA|SubmitForm|ImportData)\b/;
+
+// Um nome de PDF pode vir escrito com códigos ("/Java#73cript" é lido como "/JavaScript"): desfaz antes de procurar.
+const FIM_DE_NOME = '\\x00\\t\\n\\f\\r ()<>\\[\\]{}\\/%';
+const NOME_COM_CODIGO = new RegExp(`/[^${FIM_DE_NOME}]*#[^${FIM_DE_NOME}]*`, 'g');
+const nomesDecodificados = (s) => s.replace(NOME_COM_CODIGO,
+  (nome) => nome.replace(/#([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))));
+
+// Um object stream começa com pares "número do objeto, posição" (é o que o diferencia de imagem, fonte ou texto da página)
+const CABECALHO_OBJSTM = /^\s*\d+\s+\d+\s/;
+const MAX_OBJSTM = 20 * 1024 * 1024; // cada um, descompactado
+const MAX_OBJSTM_TOTAL = 60 * 1024 * 1024;
+
+const inflar = (dados, opcoes) => { try { return zlib.inflateSync(dados, { finishFlush: zlib.constants.Z_SYNC_FLUSH, ...opcoes }); } catch { return null; } };
+
+/** Devolve 'ativo' (conteúdo que executa algo), 'ilegivel' (há objetos que não dá para conferir) ou null. */
+function examinarPdf(b) {
+  const texto = b.toString('latin1');
+  const visivel = nomesDecodificados(texto);
+  if (PDF_PERIGOSO.test(visivel)) return 'ativo';
+  let conferidos = 0;
+  let total = 0;
+  for (const m of texto.matchAll(/(?<!end)stream(?:\r\n|\n|\r)/g)) {
+    const inicio = m.index + m[0].length;
+    if (CABECALHO_OBJSTM.test(texto.slice(inicio, inicio + 64))) { conferidos++; continue; } // sem compressão: já foi lido acima
+    // espia só o começo; descompacta por inteiro apenas o que é object stream (o zlib para sozinho no fim do stream)
+    const amostra = inflar(b.subarray(inicio, inicio + 1024));
+    if (!amostra || !CABECALHO_OBJSTM.test(amostra.toString('latin1', 0, 64))) continue;
+    const aberto = inflar(b.subarray(inicio), { maxOutputLength: MAX_OBJSTM });
+    if (!aberto || (total += aberto.length) > MAX_OBJSTM_TOTAL) return 'ilegivel';
+    if (PDF_PERIGOSO.test(nomesDecodificados(aberto.toString('latin1')))) return 'ativo';
+    conferidos++;
+  }
+  // declarou mais object streams do que conseguimos abrir (outro filtro, senha ou arquivo quebrado): não dá para garantir
+  const declarados = visivel.match(/\/Type\s*\/ObjStm\b/g)?.length || 0;
+  return declarados > conferidos ? 'ilegivel' : null;
+}
+
 // macro do Excel antigo (.xls): o fluxo "_VBA_PROJECT" aparece em UTF-16
 const MACRO_XLS = Buffer.from('_VBA_PROJECT', 'utf16le');
 
@@ -119,7 +159,9 @@ export function conferirArquivo(b, declarado) {
     return null;
   }
   if (mime === 'application/pdf') {
-    if (PDF_PERIGOSO.test(b.toString('latin1'))) return 'Este PDF tem conteúdo ativo (script, programa ou arquivo embutido) e não é aceito. Gere o PDF de novo (ex.: "Imprimir como PDF").';
+    const problema = examinarPdf(b);
+    if (problema === 'ativo') return 'Este PDF tem conteúdo ativo (script, programa ou arquivo embutido) e não é aceito. Gere o PDF de novo (ex.: "Imprimir como PDF").';
+    if (problema === 'ilegivel') return 'Não foi possível conferir o conteúdo deste PDF (pode estar protegido por senha ou danificado). Gere o PDF de novo (ex.: "Imprimir como PDF").';
     return null;
   }
   return 'Tipo de arquivo não aceito.';

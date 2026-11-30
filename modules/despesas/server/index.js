@@ -11,11 +11,21 @@ import { lerNota } from './ia.js';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import {
   RuleError, isDate, hoje, brDate, brMoney, soDigitos, fmtCnpj, parseValor, codigoPedido, codigoNota, ids,
-  config, log, duplicadosDe, alertas, recalcPedido, STATUS_LABEL, NOTA_LABEL,
+  config, log, duplicadosDe, alertas, recalcPedido, STATUS_LABEL, NOTA_LABEL, PEDEM_CONFIRMACAO, erroDaChavePix, trocasDePix,
 } from './regras.js';
 
 const MIMES = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'application/pdf': '.pdf' };
 const MAX_UPLOAD = 15 * 1024 * 1024;
+// Limites de uso (cada envio aceito pode custar uma leitura por IA). Ajustáveis por variável de ambiente.
+const limiteDe = (variavel, padrao) => { const n = Number(process.env[variavel]); return Number.isInteger(n) && n > 0 ? n : padrao; };
+const ENVIOS_DIA = limiteDe('QIMA_DESPESAS_ENVIOS_DIA', 30); // por pessoa
+const ENVIOS_DIA_TOTAL = limiteDe('QIMA_DESPESAS_ENVIOS_DIA_TOTAL', 500); // todas as pessoas somadas
+const MAX_RASCUNHOS = limiteDe('QIMA_DESPESAS_MAX_RASCUNHOS', 60); // notas ainda não enviadas, por pessoa
+const MAX_PAGINAS_PDF = limiteDe('QIMA_DESPESAS_PDF_PAGINAS', 10);
+/** Número de páginas de um PDF, ou null se o pdf-lib não conseguir abrir (esse também não entra no relatório). */
+async function paginasDoPdf(buffer) {
+  try { return (await PDFDocument.load(buffer, { ignoreEncryption: true, updateMetadata: false })).getPageCount(); } catch { return null; }
+}
 const PIX_TIPOS = ['CPF', 'CNPJ', 'E-mail', 'Telefone', 'Chave aleatória'];
 const A_PAGAR = "status IN ('aprovado','parcial') AND pago_em IS NULL";
 const HTML = (corpo) => `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:15px;line-height:1.6">${corpo}</div>`;
@@ -82,7 +92,9 @@ export default {
     async function notasView(t, notas, cfg, { comDuplicados = false } = {}) {
       const dups = await duplicadosDe(t, notas);
       return notas.map((n) => {
-        const parecidas = dups.get(n.id);
+        // fora da visão da central, só contam as parecidas da própria pessoa: avisar sobre nota de outra revelaria que ela
+        // existe e serviria para testar disfarces até o alerta sumir
+        const parecidas = comDuplicados ? dups.get(n.id) : dups.get(n.id).filter((d) => d.dono_id === n.dono_id);
         return { ...n, cnpj_fmt: fmtCnpj(n.cnpj), alertas: alertas(n, cfg, parecidas.length), duplicados: comDuplicados ? parecidas : undefined, ia_json: undefined };
       });
     }
@@ -103,7 +115,8 @@ export default {
       const lst = ids(pedidos.map((p) => p.id));
       const notas = await notasView(t, await t.all(`SELECT * FROM despesas_notas WHERE pedido_id IN (${lst}) ORDER BY id`), await config(t), { comDuplicados: central });
       const historico = await t.all(`SELECT * FROM despesas_historico WHERE pedido_id IN (${lst}) ORDER BY id DESC`);
-      return pedidos.map((p) => ({ ...p, notas: notas.filter((n) => n.pedido_id === p.id), historico: historico.filter((x) => x.pedido_id === p.id) }));
+      const pix = central ? await trocasDePix(t, pedidos) : null;
+      return pedidos.map((p) => ({ ...p, pix_anterior: pix?.get(p.id), notas: notas.filter((n) => n.pedido_id === p.id), historico: historico.filter((x) => x.pedido_id === p.id) }));
     }
 
     r.get('/config', ler(async (req) => {
@@ -126,13 +139,23 @@ export default {
 
     // ============================================================ SOLICITANTE
     // Envio de foto/PDF: cria a nota (rascunho), lê com IA e confere duplicidade
-    r.post('/notas', sol, limitar({ nome: 'envio', max: 40, porDia: 100 }), express.raw({ type: () => true, limit: MAX_UPLOAD }), async (req, res) => {
+    r.post('/notas', sol, limitar({ nome: 'envio', max: 40, porDia: ENVIOS_DIA, porDiaTotal: ENVIOS_DIA_TOTAL }), express.raw({ type: () => true, limit: MAX_UPLOAD }), async (req, res) => {
       let arquivo = null;
       try {
         const mime = String(req.headers['content-type'] || '').split(';')[0];
         if (!MIMES[mime]) throw new RuleError('Envie foto (JPG, PNG, WEBP) ou PDF.');
         if (!req.body?.length) throw new RuleError('Arquivo vazio.');
         { const ruim = arquivos.conferir(req.body, mime); if (ruim) throw new RuleError(ruim); } // conteúdo real, não o tipo declarado
+        // muitas páginas travam a geração do relatório em PDF: recusa antes de guardar e de gastar a leitura por IA
+        if (mime === 'application/pdf') {
+          const paginas = await paginasDoPdf(req.body);
+          if (paginas > MAX_PAGINAS_PDF) throw new RuleError(`Este PDF tem ${paginas} páginas (máximo ${MAX_PAGINAS_PDF}). Envie só as páginas do comprovante.`);
+        }
+        // substituta não conta: troca uma nota que já existe
+        if (!req.query.substitui) {
+          const { n } = await db.get("SELECT COUNT(*) AS n FROM despesas_notas WHERE dono_id = ? AND status = 'rascunho' AND pedido_id IS NULL", req.user.id);
+          if (n >= MAX_RASCUNHOS) throw new RuleError(`Você tem ${n} notas ainda não enviadas. Envie ou exclua algumas antes de adicionar outras.`);
+        }
         const cfg = await config(db);
         let substitui = null;
         if (req.query.substitui) {
@@ -241,7 +264,8 @@ export default {
       const cfg = await config(t);
       const sel = [...new Set((b.notas || []).map(Number))];
       if (!sel.length) throw new RuleError('Adicione ao menos uma nota.');
-      if (!PIX_TIPOS.includes(b.pix_tipo) || !String(b.pix_chave || '').trim()) throw new RuleError('Informe o tipo e a chave PIX para receber.');
+      const erroPix = !PIX_TIPOS.includes(b.pix_tipo) ? 'Informe o tipo e a chave PIX para receber.' : erroDaChavePix(b.pix_tipo, b.pix_chave);
+      if (erroPix) throw new RuleError(erroPix);
       if (b.centro_custo && !cfg.centros.includes(b.centro_custo)) throw new RuleError('Centro de custo inválido.');
       // FOR UPDATE: dois envios ao mesmo tempo com as mesmas notas ficam em fila; o segundo vê as notas já enviadas e é recusado
       const notas = await t.all(`SELECT * FROM despesas_notas WHERE id IN (${ids(sel)}) ORDER BY id FOR UPDATE`);
@@ -279,6 +303,10 @@ export default {
       const n = await getNota(t, req.params.id);
       if (n.dono_id !== req.user.id || n.status !== 'rascunho' || !n.substitui_id) throw new RuleError('Nota não pode ser reenviada.');
       await pedidoAberto(t, n.pedido_id);
+      // a original precisa continuar recusada (a central pode ter reaberto e aprovado depois do envio desta foto).
+      // FOR UPDATE: dois reenvios, ou reenvio e análise ao mesmo tempo, entram em fila
+      const original = await t.get('SELECT status FROM despesas_notas WHERE id = ? AND pedido_id = ? FOR UPDATE', n.substitui_id, n.pedido_id);
+      if (original?.status !== 'recusada') throw new RuleError('A nota original não está mais recusada. Descarte esta foto.');
       validarNotaParaEnvio(n, await config(t));
       await t.run("UPDATE despesas_notas SET status = 'aguardando', updated_at = now() WHERE id = ?", n.id);
       await t.run("UPDATE despesas_notas SET status = 'substituida', updated_at = now() WHERE id = ?", n.substitui_id);
@@ -306,10 +334,12 @@ export default {
       const dups = await duplicadosDe(db, notas.filter((n) => n.status === 'aguardando'));
       const porPedido = new Map();
       for (const n of notas) { if (!porPedido.has(n.pedido_id)) porPedido.set(n.pedido_id, []); porPedido.get(n.pedido_id).push(n); }
+      const pix = await trocasDePix(db, pedidos);
       return pedidos.map((p) => {
         const ns = porPedido.get(p.id) || [];
         return {
           ...p,
+          pix_anterior: pix.get(p.id),
           n_notas: ns.length,
           n_aguardando: ns.filter((n) => n.status === 'aguardando').length,
           n_ok: ns.filter((n) => n.status === 'ok').length,
@@ -323,6 +353,7 @@ export default {
 
     /** Nota de um pedido que ainda pode ser analisada pela central. */
     async function notaAberta(t, id, req) {
+      await t.get('SELECT id FROM despesas_notas WHERE id = ? FOR UPDATE', Number(id) || 0); // fila com o reenvio de substituta
       const n = await getNota(t, id);
       if (!n.pedido_id) throw new RuleError('Nota ainda não enviada.');
       naoEhOProprio(await pedidoAberto(t, n.pedido_id), req);
@@ -388,12 +419,19 @@ export default {
     r.post('/central/pedidos/:id/aprovar-tudo', cen, h(async (req, t) => {
       const pid = Number(req.params.id) || 0;
       naoEhOProprio(await pedidoAberto(t, pid), req);
-      const pend = await t.all("SELECT codigo, valor FROM despesas_notas WHERE pedido_id = ? AND status = 'aguardando' ORDER BY id", pid);
+      const pend = await t.all("SELECT * FROM despesas_notas WHERE pedido_id = ? AND status = 'aguardando' ORDER BY id FOR UPDATE", pid);
       if (!pend.length) throw new RuleError('Não há notas aguardando.');
       const semValor = pend.find((n) => !(n.valor > 0));
       if (semValor) throw new RuleError(`${semValor.codigo} está sem valor.`);
+      // nota com alerta sério só entra no lote se a central disser que viu aquela nota (alerta surgido depois da tela aberta barra)
+      const comAlerta = (await notasView(t, pend, await config(t), { comDuplicados: true }))
+        .filter((n) => n.alertas.some((x) => PEDEM_CONFIRMACAO.includes(x.tipo)));
+      const cientes = new Set((Array.isArray(req.body?.notas_com_alerta) ? req.body.notas_com_alerta : []).map(Number));
+      const faltam = comAlerta.filter((n) => !cientes.has(n.id));
+      if (faltam.length) throw new RuleError(`Confira os alertas antes de aprovar em lote: ${faltam.map((n) => n.codigo).join(', ')}.`, 409);
       await t.run("UPDATE despesas_notas SET status = 'ok', valor_aprovado = valor, analisado_por = ?, analisado_at = now() WHERE pedido_id = ? AND status = 'aguardando'", req.user.id, pid);
-      await log(t, pid, null, req.user, 'Aprovou todas as notas pendentes', `${pend.length} nota(s)`);
+      await log(t, pid, null, req.user, 'Aprovou todas as notas pendentes',
+        `${pend.length} nota(s)${comAlerta.length ? ` · confirmou os alertas de ${comAlerta.map((n) => n.codigo).join(', ')}` : ''}`);
       return { pedido: await concluir(t, pid, req.user) };
     }));
 
@@ -596,6 +634,8 @@ export default {
             if (!buf) throw new Error('arquivo não encontrado');
             if (n.mime === 'application/pdf') {
               const origem = await PDFDocument.load(buf, { ignoreEncryption: true });
+              // notas guardadas antes do limite de páginas continuam no ZIP
+              if (origem.getPageCount() > MAX_PAGINAS_PDF) throw new Error(`o PDF tem ${origem.getPageCount()} páginas, máximo ${MAX_PAGINAS_PDF} (veja o ZIP)`);
               const paginas = await doc.copyPages(origem, origem.getPageIndices());
               paginas.forEach((pg, k) => { doc.addPage(pg); cabecalho(pg, n, paginas.length > 1 ? ` · pág. ${k + 1}/${paginas.length}` : ''); });
               continue;

@@ -479,6 +479,8 @@ export default {
       if (p.status === 'cancelado') throw new RuleError('Solicitação cancelada pelo solicitante.');
       if (!['analise', 'correcao', 'feito', 'pendente'].includes(novo)) throw new RuleError('Situação inválida.');
       if (novo === p.status) throw new RuleError(`A solicitação já está em "${STATUS[novo]}".`);
+      // concluída só reabre para análise: voltar direto para pendente/correção liberaria o solicitante a editar o que já foi feito
+      if (p.status === 'feito' && novo !== 'analise') throw new RuleError('Solicitação concluída: use "Reabrir" antes de mudar a situação.');
       if (novo === 'correcao' && !texto) throw new RuleError('Explique o que está errado para o solicitante corrigir.');
       await t.run(`UPDATE solicitacoes_pedidos SET status = ?, obs_central = COALESCE(?, obs_central), responsavel_id = ?, responsavel_nome = ?,
         concluido_at = ${novo === 'feito' ? 'now()' : 'NULL'}, updated_at = now() WHERE id = ?`, novo, texto, req.user.id, req.user.name, p.id);

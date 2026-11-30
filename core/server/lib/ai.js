@@ -10,6 +10,8 @@
 // Sem configuração salva, vale a variável QIMA_AI_PROVIDER do .env (compatibilidade).
 // Cada sistema que usa IA declara "ia": true no module.json e pode ser ligado/desligado no Admin.
 import fs from 'node:fs';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { pg } from '../pg.js';
@@ -25,6 +27,29 @@ export const PRESETS = [
   { id: 'openrouter', nome: 'OpenRouter', url: 'https://openrouter.ai/api/v1', modelo: '', auth: 'bearer' },
   { id: 'ollama', nome: 'Ollama (servidor local)', url: 'http://localhost:11434/v1', modelo: 'llava', auth: 'nenhuma' },
 ];
+
+// ------------------------------------------------------------------ destino permitido
+// Quem faz a chamada é o servidor: em produção a URL configurada não pode apontar para a rede interna dele (SSRF).
+// Em desenvolvimento vale qualquer endereço (ex.: Ollama em localhost). Servidor próprio que precise de uma IA na
+// rede interna em produção: QIMA_IA_REDE_INTERNA=1.
+const REDES_INTERNAS = new net.BlockList();
+for (const [rede, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4]]) REDES_INTERNAS.addSubnet(rede, bits, 'ipv4');
+for (const [rede, bits] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) REDES_INTERNAS.addSubnet(rede, bits, 'ipv6');
+
+export async function conferirDestino(url) {
+  const producao = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
+  if (!producao || process.env.QIMA_IA_REDE_INTERNA === '1') return;
+  let enderecos;
+  try {
+    enderecos = await dns.lookup(new URL(url).hostname.replace(/^\[|\]$/g, ''), { all: true });
+  } catch {
+    throw new Error('Não foi possível encontrar o servidor da API. Confira a URL.');
+  }
+  if (enderecos.some((e) => REDES_INTERNAS.check(e.address, e.family === 6 ? 'ipv6' : 'ipv4'))) {
+    throw new Error('A URL da API não pode apontar para um endereço interno do servidor.');
+  }
+}
 
 // ------------------------------------------------------------------ configuração
 // A configuração fica em memória (as telas dos sistemas perguntam "a IA está ligada?" a todo momento).
@@ -87,6 +112,7 @@ export async function aiSalvar(body, user) {
   if (provedor === 'openai') {
     if (!/^https?:\/\/\S+$/.test(novo.url)) throw new Error('Informe a URL da API (ex.: https://api.openai.com/v1)');
     if (process.env.NODE_ENV === 'production' && !/^https:\/\//.test(novo.url)) throw new Error('A URL da API precisa começar com https://');
+    await conferirDestino(novo.url);
     if (!novo.modelo) throw new Error('Informe o modelo');
     if (novo.auth !== 'nenhuma' && !novo.chave) throw new Error('Informe a chave da API');
   }
@@ -123,7 +149,9 @@ function provedorOpenAI(c) {
   const endpoint = `${c.url}/chat/completions${c.auth === 'api-key' && !/api-version=/.test(c.url) ? '?api-version=2024-10-21' : ''}`;
   const chamar = async (messages, json = true) => {
     const body = { model: c.modelo, temperature: 0, messages, ...(json ? { response_format: { type: 'json_object' } } : {}) };
-    const r = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout((c.timeout_s || 60) * 1000) });
+    await conferirDestino(endpoint); // de novo a cada chamada: o endereço por trás do nome pode ter mudado
+    // sem seguir redirecionamento (senão um servidor de fora mandaria o pedido para um endereço interno)
+    const r = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout((c.timeout_s || 60) * 1000) });
     const d = await r.json().catch(() => ({}));
     if (r.status === 400 && json && /response_format|json/i.test(JSON.stringify(d))) return chamar(messages, false); // provedor sem modo JSON
     // só a mensagem de erro no formato das APIs de IA; nunca o corpo bruto (a URL é configurável e poderia ecoar outro serviço)

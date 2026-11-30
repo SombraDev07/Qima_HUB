@@ -71,8 +71,14 @@ function novoCupom({ dataAtras = int(1, 20), emit = pick(EMITENTES), legivel = t
 async function enviar(call, cupom) {
   return call(`${D}/notas?nome=cupom-${cupom.info.nf}.png`, 'POST', cupom.png, { 'Content-Type': 'image/png' });
 }
+/** CPF fictício com dígitos verificadores certos (o servidor confere o formato da chave PIX). */
+function cpfDeTeste() {
+  const d = Array.from({ length: 9 }, () => int(0, 9));
+  for (const n of [9, 10]) d.push(((d.slice(0, n).reduce((s, x, i) => s + x * (n + 1 - i), 0) * 10) % 11) % 10);
+  return d.join('').replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
+}
 async function pedido(call, notas, extra = {}) {
-  return call(`${D}/pedidos`, 'POST', { notas: notas.map((n) => n.id), pix_tipo: 'CPF', pix_chave: `${int(100, 999)}.${int(100, 999)}.${int(100, 999)}-${int(10, 99)}`, ...extra });
+  return call(`${D}/pedidos`, 'POST', { notas: notas.map((n) => n.id), pix_tipo: 'CPF', pix_chave: cpfDeTeste(), ...extra });
 }
 async function garantirCampos(call, nota, cupom) {
   if (nota.valor && nota.data && nota.tipo) return nota;

@@ -153,8 +153,10 @@ export default {
 
     // Banco de pessoas = o da Contratação (Central RH > Candidatos). Demitidos aparecem marcados (borda vermelha na tela).
     // O id devolvido é o de contratacao_banco e fica gravado em hospedagens_hospedes.pessoa_id.
-    r.get('/pessoas', ler((req) => {
-      const q = `%${String(req.query.q || '').trim()}%`;
+    // Decisão do produto: quem solicita hospedagem é líder de confiança, então vê a lista ao abrir a tela, com e-mail.
+    // O acesso é só de quem tem o sistema Hospedagens liberado na conta. Não libere este sistema para o público das Despesas.
+    r.get('/pessoas', limitar({ nome: 'busca-pessoas', max: 200, janelaMin: 10, porDia: 1500 }), ler((req) => {
+      const q = `%${String(req.query.q || '').trim().slice(0, 80).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       return db.all(`
         SELECT id, nome, email, funcao, NULLIF(concat_ws('/', cidade, uf), '') AS cidade, demitido FROM contratacao_banco
         WHERE (nome ILIKE ? OR COALESCE(email,'') ILIKE ? OR COALESCE(funcao,'') ILIKE ? OR COALESCE(cidade,'') ILIKE ?)
@@ -162,8 +164,8 @@ export default {
       `, q, q, q, q);
     }));
 
-    // Cadastro rápido: a pessoa entra direto no banco da Contratação.
-    r.post('/pessoas', h(async (req, t) => {
+    // Cadastro rápido: a pessoa entra direto no banco da Contratação (o histórico de lá registra quem cadastrou).
+    r.post('/pessoas', limitar({ nome: 'cadastro-pessoa', max: 30, janelaMin: 10, porDia: 100 }), h(async (req, t) => {
       const campo = (v, max) => String(v ?? '').trim().slice(0, max) || null;
       const nome = campo(req.body?.nome, 120);
       if (!nome) throw new RuleError('Informe o nome');
@@ -171,8 +173,11 @@ export default {
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new RuleError('E-mail inválido.');
       if (email && await t.get('SELECT 1 FROM contratacao_banco WHERE lower(email) = ?', email)) throw new RuleError('Esse e-mail já está no banco de pessoas.');
       if (await t.get('SELECT 1 FROM contratacao_banco WHERE lower(nome) = lower(?) AND NOT demitido', nome)) throw new RuleError('Já existe uma pessoa com esse nome no banco.');
-      return t.get(`INSERT INTO contratacao_banco (nome, email, funcao, cidade, data_disponivel) VALUES (?, ?, ?, ?, CURRENT_DATE)
+      const pessoa = await t.get(`INSERT INTO contratacao_banco (nome, email, funcao, cidade, data_disponivel) VALUES (?, ?, ?, ?, CURRENT_DATE)
         RETURNING id, nome, email, funcao, cidade, demitido`, nome, email, campo(req.body.funcao, 80), campo(req.body.cidade, 80));
+      await t.run('INSERT INTO contratacao_historico (banco_id, user_id, user_nome, acao, detalhe) VALUES (?, ?, ?, ?, ?)',
+        pessoa.id, req.user.id, req.user.name, 'Cadastro pela Hospedagens', nome);
+      return pessoa;
     }));
 
     // ============================================================ SOLICITANTE

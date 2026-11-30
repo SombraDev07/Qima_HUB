@@ -27,6 +27,8 @@ Extraia os campos pedidos. Regras:
 - Se um campo não estiver visível, devolva string vazia. Não invente valores.
 - legivel = false se a imagem não for um comprovante ou estiver ilegível.`;
 
+const curto = (v, max = 200) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, max) || null;
+
 /** Retorna os campos lidos (já normalizados) ou { ia_status: 'indisponivel'|'falhou' }. */
 export async function lerNota(ai, buffer, mime, tipos) {
   if (!ai.disponivel()) return { ia_status: 'indisponivel' };
@@ -40,13 +42,14 @@ export async function lerNota(ai, buffer, mime, tipos) {
     return {
       ia_status: 'ok',
       ia_json: JSON.stringify(r),
-      ia_obs: r.observacao || null,
+      // texto livre que sai de um documento enviado pelo solicitante: curto, numa linha só, e a tela avisa que não é verificado
+      ia_obs: curto(r.observacao),
       ia_valor: valor,
       ia_data: data,
       valor,
       data,
       tipo,
-      emitente: String(r.emitente || '').trim() || null,
+      emitente: curto(r.emitente),
       cnpj: soDigitos(r.cnpj) || (chave.length === 44 ? chave.slice(6, 20) : null),
       numero_nf: soDigitos(r.numero_nf).replace(/^0+/, '') || null,
       chave_acesso: chave.length === 44 ? chave : null,
