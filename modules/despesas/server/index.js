@@ -239,6 +239,7 @@ export default {
 
     r.patch('/notas/:id', sol, h(async (req, t) => {
       const n = await meuRascunho(t, req, 'Esta nota não pode mais ser alterada.');
+      req.alvo = n.codigo;
       const c = lerCampos(req.body || {});
       const keys = Object.keys(c);
       if (keys.length) await t.run(`UPDATE despesas_notas SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = now() WHERE id = ?`, ...keys.map((k) => c[k]), n.id);
@@ -248,6 +249,7 @@ export default {
     r.delete('/notas/:id', sol, h(async (req, t) => {
       const n = await meuRascunho(t, req, 'Esta nota não pode ser excluída.');
       await t.run('DELETE FROM despesas_notas WHERE id = ?', n.id);
+      req.alvo = n.codigo;
       arquivos.apagar(n.arquivo);
     }));
 

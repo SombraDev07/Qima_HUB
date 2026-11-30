@@ -169,6 +169,7 @@ export default {
       await t.run(`UPDATE equipamentos_solicitacoes SET colaborador = ?, cpf = ?, projeto = ?, base = ?, retirada = ?, devolucao = ?, obs = ?, updated_at = now() WHERE id = ?`,
         d.colaborador, d.cpf, d.projeto, d.base, d.retirada, d.devolucao, d.obs, s.id);
       await gravarItens(t, s.id, d.itens);
+      req.alvo = s.codigo;
       return comNecessidade(await t.get(`${SOLIC} WHERE s.id = ?`, s.id));
     }));
 
@@ -176,6 +177,7 @@ export default {
       const s = await minha(t, req, req.params.id, true);
       if (s.status !== 'rascunho') throw new RuleError('Só dá para excluir rascunhos.');
       await t.run('DELETE FROM equipamentos_solicitacoes WHERE id = ?', s.id);
+      req.alvo = s.codigo;
     }));
 
     // envia todos os rascunhos (ou só os ids informados) para o Administrativo
@@ -184,6 +186,7 @@ export default {
       const rows = await t.all(`UPDATE equipamentos_solicitacoes SET status = 'enviado', enviado_at = now(), updated_at = now()
         WHERE solicitante_id = ? AND status = 'rascunho'${so.length ? ` AND id IN (${lista(so)})` : ''} RETURNING id, codigo, projeto, base`, req.user.id);
       if (!rows.length) throw new RuleError('Não há rascunhos para enviar.');
+      req.alvo = rows.map((x) => x.codigo).join(', ');
       const linhas = rows.map((x) => `<li><b>${esc(x.codigo)}</b> · ${esc(x.projeto)} · ${esc(x.base)}</li>`).join('');
       await paraCentral(t, `${rows.length} solicitação(ões) nova(s)`, `<p>${esc(req.user.name)} enviou ${rows.length} solicitação(ões) de equipamento:</p><ul>${linhas}</ul>`);
       return { enviadas: rows.length };
@@ -343,16 +346,23 @@ export default {
 
     // confirma a devolução: o equipamento volta para o estoque e o histórico fica
     async function devolverEquipamentos(t, so, user) {
-      const alvo = await t.all(`SELECT id, solicitacao_id, colaborador FROM equipamentos_itens WHERE id IN (${lista(so)}) AND status IN ('em_uso','devolucao_pendente') FOR UPDATE`);
+      const alvo = await t.all(`SELECT id, patrimonio, solicitacao_id, colaborador FROM equipamentos_itens WHERE id IN (${lista(so)}) AND status IN ('em_uso','devolucao_pendente') FOR UPDATE`);
       if (!alvo.length) throw new RuleError('Nenhum equipamento com usuário selecionado.');
       const sols = [...new Set(alvo.map((x) => x.solicitacao_id).filter(Boolean))];
       await historico(t, alvo.map((x) => x.id), 'Devolução confirmada', 'Voltou para o estoque', user);
+      const patrimonios = alvo.map((x) => x.patrimonio).join(', ');
       await t.run(`UPDATE equipamentos_itens SET status = 'estoque', colaborador = NULL, projeto = NULL, superior = NULL, inicio = NULL, fim = NULL,
         solicitacao_id = NULL, solicitante_id = NULL, updated_at = now() WHERE id IN (${lista(alvo.map((x) => x.id))})`);
       await fecharDevolvidas(t, sols);
-      return { devolvidos: alvo.length };
+      return { devolvidos: alvo.length, patrimonios };
     }
-    r.post('/central/equipamentos/devolucao', cen, h((req, t) => devolverEquipamentos(t, ids(req.body?.ids), req.user)));
+    /** Confirma e anota os patrimônios para o registro de atividade. */
+    const confirmarDevolucao = async (req, t, so) => {
+      const { patrimonios, ...r } = await devolverEquipamentos(t, so, req.user);
+      req.alvo = patrimonios;
+      return r;
+    };
+    r.post('/central/equipamentos/devolucao', cen, h((req, t) => confirmarDevolucao(req, t, ids(req.body?.ids))));
 
     r.post('/central/equipamentos/baixa', cen, h(async (req, t) => {
       const so = ids(req.body?.ids);
@@ -376,6 +386,7 @@ export default {
       if (presos.length) throw new RuleError(`Não dá para excluir equipamento reservado ou em uso (${presos.slice(0, 3).map((x) => x.patrimonio).join(', ')}). Confirme a devolução antes.`, 409);
       if (!alvo.length) throw new RuleError('Equipamento não encontrado', 404);
       await t.run(`DELETE FROM equipamentos_itens WHERE id IN (${lista(alvo.map((x) => x.id))})`);
+      req.alvo = alvo.map((x) => x.patrimonio).join(', ');
       return { excluidos: alvo.length };
     }));
 
@@ -448,7 +459,7 @@ export default {
     r.post('/central/solicitacoes/:id/devolucao', cen, h(async (req, t) => {
       const s = await getSolicitacao(t, req.params.id, true);
       const eqs = await t.all('SELECT id FROM equipamentos_itens WHERE solicitacao_id = ?', s.id);
-      return devolverEquipamentos(t, eqs.map((x) => x.id), req.user);
+      return confirmarDevolucao(req, t, eqs.map((x) => x.id));
     }));
   },
 };

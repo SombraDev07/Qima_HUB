@@ -113,6 +113,7 @@ export default {
       const d = await t.get('SELECT * FROM horas_distritos WHERE id = ? FOR UPDATE', Number(req.params.id) || 0);
       if (!d) throw new RuleError('Distrito não encontrado', 404);
       const p = await getPlano(t, d.planejamento_id);
+      req.alvo = `${p.nome} · ${d.nome}`;
       const horas = lerHoras(req.body?.horas, p.semanas), prog = lerValor(req.body?.prog, 'Budget programado');
       let v = await t.get("SELECT * FROM horas_versoes WHERE distrito_id = ? AND status IN ('rascunho','pendente') FOR UPDATE", d.id);
       if (v?.status === 'pendente') throw new RuleError('Este distrito está aguardando a Central. Espere a resposta para editar.', 409);
@@ -310,6 +311,7 @@ export default {
       const p = await getPlano(t, req.params.id, true);
       await t.run('DELETE FROM horas_eventos WHERE planejamento_id = ?', p.id);
       await t.run('DELETE FROM horas_planejamentos WHERE id = ?', p.id);
+      req.alvo = p.nome; // excluído junto com o histórico dele: só o nome diz o que era
     }));
 
     r.post('/central/planejamentos/:id/distritos', cen, h(async (req, t) => {
@@ -332,6 +334,7 @@ export default {
       if (!d) throw new RuleError('Distrito não encontrado', 404);
       await t.run('DELETE FROM horas_eventos WHERE distrito_id = ?', d.id);
       await t.run('DELETE FROM horas_distritos WHERE id = ?', d.id);
+      req.alvo = d.nome;
     }));
 
     // Traz os planejamentos do protótipo offline (arquivo "Salvar cópia .json"): vira a versão aprovada de cada distrito

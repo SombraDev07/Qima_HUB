@@ -431,6 +431,7 @@ export default {
       const p = await meu(t, req);
       if (!EDITAVEIS.includes(p.status)) throw new RuleError('Só dá para cancelar solicitações pendentes ou devolvidas para correção.');
       await t.run("UPDATE solicitacoes_pedidos SET status = 'cancelado', updated_at = now() WHERE id = ?", p.id);
+      req.alvo = p.codigo; // req.alvo = sobre o que foi a ação (aparece em Administração › atividade da pessoa)
       await msg(t, p.id, 'sistema', req.user, `Cancelada por ${req.user.name}.`);
     }));
 
@@ -458,6 +459,7 @@ export default {
       const papel = req.body?.lado === 'central' && isCentral(req) ? 'central' : 'solicitante';
       if (papel === 'solicitante' && p.solicitante_id !== req.user.id) throw new RuleError('Só o solicitante escreve deste lado.', 403);
       await msg(t, p.id, papel, req.user, texto);
+      req.alvo = p.codigo;
       await t.run('UPDATE solicitacoes_pedidos SET updated_at = now() WHERE id = ?', p.id);
       const corpo = `<b>${esc(req.user.name)}</b> escreveu sobre a solicitação <b>${p.codigo}</b> (${tipoLabel(p)}):<br><br>${esc(texto).replace(/\n/g, '<br>')}`;
       if (papel === 'central') await paraSolicitante(t, p, `${p.codigo} · mensagem da central`, corpo);
@@ -486,6 +488,7 @@ export default {
         concluido_at = ${novo === 'feito' ? 'now()' : 'NULL'}, updated_at = now() WHERE id = ?`, novo, texto, req.user.id, req.user.name, p.id);
       const rotulo = { analise: 'Em análise', correcao: 'Devolvida para correção', feito: 'Concluída', pendente: 'Voltou para pendente' }[novo];
       await msg(t, p.id, 'sistema', req.user, `${rotulo} por ${req.user.name}.`);
+      req.alvo = `${p.codigo} → ${rotulo}`;
       if (texto) await msg(t, p.id, 'central', req.user, texto);
       if (novo === 'feito') {
         await paraSolicitante(t, p, `${p.codigo} concluída`, `Olá ${esc(p.solicitante_nome)},<br><br>Sua solicitação <b>${p.codigo}</b> (${tipoLabel(p)}) foi concluída pela central.<br><br>Observação: ${texto ? esc(texto) : 'sem observação.'}`);
@@ -604,6 +607,7 @@ export default {
         await paraSolicitante(t, p, `${p.codigo} precisa de correção`, `Olá ${esc(p.solicitante_nome)},<br><br>A planilha da solicitação <b>${p.codigo}</b> (${tipoLabel(p)}) foi importada no QIMA One, mas a conferência encontrou problemas.
           Corrija a planilha e reenvie pelo HUB.<br><br>${corpo}`);
       }
+      req.alvo = `${p.codigo} → ${STATUS[decisao]}`;
       return { ok: true, codigo: p.codigo, status: decisao };
     }));
 
@@ -619,6 +623,7 @@ export default {
       await msg(t, p.id, 'sistema', req.user, novo === 'importado'
         ? `Importada no QIMA One por ${req.user.name}${p.qima_linhas ? ` (${p.qima_linhas} linha(s))` : ''}.`
         : `Voltou para a fila de importação do QIMA One (${req.user.name}).`);
+      req.alvo = `${p.codigo} → ${novo === 'importado' ? 'importada' : 'de volta à fila'}`;
       return completo(t, await getPedido(t, p.id));
     }));
 
@@ -642,6 +647,7 @@ export default {
     }));
     r.put('/central/projetos/:id', cen, h(async (req, t) => {
       await t.run('UPDATE solicitacoes_projetos SET ativo = ? WHERE id = ?', !!req.body?.ativo, Number(req.params.id) || 0);
+      req.alvo = `nº ${Number(req.params.id) || 0} → ${req.body?.ativo ? 'ativado' : 'desativado'}`;
     }));
   },
 };

@@ -2,7 +2,7 @@
 // Roda na partida do servidor (desenvolvimento) ou com "npm run migrate" (produção/Vercel).
 import { pg } from './pg.js';
 
-const TABELAS = ['users', 'sessions', 'modules', 'user_modules', 'outbox', 'settings', 'ai_uso', 'module_migrations', 'auth_limites', 'password_resets', 'audit_log', 'app_tokens', 'app_push'];
+const TABELAS = ['users', 'sessions', 'modules', 'user_modules', 'outbox', 'settings', 'ai_uso', 'module_migrations', 'auth_limites', 'password_resets', 'audit_log', 'app_tokens', 'app_push', 'uso_periodos', 'atividade'];
 
 const SQL = `
 CREATE TABLE IF NOT EXISTS users (
@@ -132,6 +132,36 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS audit_log_data ON audit_log (created_at);
+
+-- Presença e tempo de uso: um bloco por período contínuo de uso (veja lib/atividade.js). Apagado após o prazo de retenção.
+CREATE TABLE IF NOT EXISTS uso_periodos (
+  id        SERIAL PRIMARY KEY,
+  user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  origem    TEXT NOT NULL,                 -- site | app
+  modulo    TEXT NOT NULL,                 -- chave do sistema, ou 'hub' (início, conta, administração)
+  inicio    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  fim       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  encerrado BOOLEAN NOT NULL DEFAULT FALSE -- saiu da conta
+);
+CREATE INDEX IF NOT EXISTS uso_periodos_pessoa ON uso_periodos (user_id, fim DESC);
+CREATE INDEX IF NOT EXISTS uso_periodos_fim ON uso_periodos (fim);
+
+-- O que cada pessoa fez: uma linha por alteração que deu certo. Sem corpo de requisição, texto digitado, token ou IP.
+-- Sem chave estrangeira: a linha continua (até o prazo) mesmo que a conta ou o item sejam excluídos.
+CREATE TABLE IF NOT EXISTS atividade (
+  id            SERIAL PRIMARY KEY,
+  user_id       INTEGER NOT NULL,
+  usuario_email TEXT,
+  origem        TEXT NOT NULL,             -- site | app | extensao
+  modulo        TEXT NOT NULL,
+  acao          TEXT NOT NULL,             -- método e rota, sem os valores (ex.: POST /central/notas/:id/ok)
+  alvo          TEXT,                      -- código ou número do item
+  vezes         INTEGER NOT NULL DEFAULT 1,
+  inicio        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS atividade_pessoa ON atividade (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS atividade_data ON atividade (created_at);
 
 -- Controle de versão do banco de cada módulo já migrado para o Postgres
 CREATE TABLE IF NOT EXISTS module_migrations (

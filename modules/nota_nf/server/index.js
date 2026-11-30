@@ -223,6 +223,7 @@ export default {
 
     r.patch('/notas/:id', sol, h(async (req, t) => {
       const n = await meuRascunho(t, req, 'Esta NF não pode mais ser alterada.');
+      req.alvo = n.codigo;
       await atualizar(t, n, req.body || {});
       return notaView(t, n.id);
     }));
@@ -230,6 +231,7 @@ export default {
     r.delete('/notas/:id', sol, h(async (req, t) => {
       const n = await meuRascunho(t, req, 'Esta NF não pode ser excluída.');
       await t.run('DELETE FROM nota_nf_notas WHERE id = ?', n.id);
+      req.alvo = n.codigo;
       arquivos.apagar(n.arquivo);
     }));
 
@@ -259,6 +261,7 @@ export default {
       await t.run(`UPDATE nota_nf_notas SET status = 'aguardando', enviado_at = now(), updated_at = now() WHERE id IN (${ids(sel)})`);
       const subst = notas.filter((n) => n.substitui_id).map((n) => n.substitui_id);
       if (subst.length) await t.run(`UPDATE nota_nf_notas SET status = 'substituida' WHERE id IN (${ids(subst)})`);
+      req.alvo = notas.map((n) => n.codigo).join(', ');
       await logs(t, req.user, notas.map((n) => [n.id, n.substitui_id ? 'NF reenviada' : 'NF enviada', `NF ${n.numero_nf} · ${n.produtor_nome}`]));
       return { enviadas: notas.length };
     }));

@@ -48,3 +48,34 @@
 .adm-ia-sis-txt small { color: var(--muted); font-size: 12.5px; }
 .adm-erros { margin: 0; padding-left: 18px; font-size: 13px; display: grid; gap: 4px; }
 .adm-ia-acoes { display: flex; gap: 10px; align-items: center; }
+
+/* contas: presença e atividade de uma pessoa */
+.adm-nome { background: none; border: 0; padding: 0; font: inherit; font-weight: 700; color: inherit; cursor: pointer; text-align: left; }
+.adm-nome:hover, .adm-nome:focus-visible { text-decoration: underline; }
+.adm-pres { display: flex; gap: 8px; align-items: flex-start; white-space: nowrap; }
+.adm-ponto { width: 9px; height: 9px; border-radius: 50%; background: #c3c9ce; margin-top: 6px; flex: none; }
+.adm-ponto.on { background: #12a263; box-shadow: 0 0 0 3px #d6f2e4; }
+.adm-online { color: #0f7a4b; font-weight: 700; }
+.adm-hoje { color: #0c303e; font-weight: 600; }
+.adm-pessoa { display: grid; gap: 14px; }
+.adm-pessoa .adm-h3 { margin: 6px 0 -4px; }
+.adm-voltar { justify-self: start; display: inline-flex; gap: 6px; align-items: center; background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--muted); cursor: pointer; }
+.adm-pessoa-topo { display: flex; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+.adm-pessoa-topo h2 { margin: 0 0 2px; font-size: 20px; }
+.adm-pessoa-topo .tags { margin-top: 8px; }
+.adm-pessoa-agora { display: grid; gap: 4px; align-content: start; }
+.adm-cartoes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.adm-cartao .adm-h4 { margin: 0 0 4px; }
+.adm-cartao-tempo { font-size: 22px; font-weight: 800; color: #0c303e; }
+.adm-duas { display: grid; grid-template-columns: 1.5fr 1fr; gap: 12px; align-items: start; }
+@media (max-width: 960px) { .adm-duas, .adm-cartoes { grid-template-columns: 1fr; } }
+.adm-nota b { display: inline-flex; gap: 6px; align-items: center; }
+.adm-nota ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 3px; }
+.adm-filtros { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+.adm-filtros .field { margin: 0; min-width: 150px; }
+.adm-tempo section ul { list-style: none; margin: 0; padding: 0; }
+.adm-tempo section:first-child .adm-h4 { margin-top: 0; }
+.adm-tempo li { display: grid; grid-template-columns: 52px 1fr; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.adm-tempo li time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.adm-tempo-meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 3px; }
+.adm-tempo-det { margin-top: 4px; padding-left: 10px; border-left: 2px solid var(--line); }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Pencil, Plus, Trash2, X, Search, AlertTriangle, KeyRound, LockOpen } from 'lucide-react';
+import { Pencil, Plus, Trash2, X, Search, AlertTriangle, KeyRound, LockOpen, Activity } from 'lucide-react';
 import { fmtDateTime } from '../shared/kit.jsx';
 import { api } from '../shared/api.js';
 import { useAuth } from '../auth.jsx';
@@ -9,6 +9,8 @@ import { useConfirm } from '../shared/dialogo.jsx';
 import Relatorios from './admin/Relatorios.jsx';
 import IA from './admin/IA.jsx';
 import AppCelular from './admin/AppCelular.jsx';
+import AtividadeUsuario from './admin/AtividadeUsuario.jsx';
+import { Situacao, useAoVivo, quando } from './admin/presenca.jsx';
 import './admin/admin.css';
 
 const ROLE_LABEL = { solicitante: 'Solicitante', central: 'Central', ambos: 'Solicitante + Central', rtv: 'RTV' };
@@ -115,12 +117,26 @@ function UsersTab({ modules }) {
   const [editing, setEditing] = useState(null);
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
+  const [vendo, setVendo] = useState(null); // conta com a atividade aberta
+  const [quem, setQuem] = useState('todas');
+  const { dados: presenca, erro: erroPresenca } = useAoVivo('/api/admin/presenca');
+  const de = (u) => presenca?.usuarios[u.id];
+  const FILTROS = [
+    ['todas', 'Todas', () => true, 'Nenhuma conta encontrada'],
+    ['online', 'Online agora', (u) => !!de(u)?.online, 'Ninguém online agora'],
+    ['hoje', 'Entraram hoje', (u) => !!de(u)?.hoje, 'Ninguém entrou hoje'],
+    ['ausentes', 'Não entraram hoje', (u) => u.active && !de(u)?.hoje, 'Todas as contas ativas entraram hoje'],
+  ];
+  const filtro = FILTROS.find(([k]) => k === quem);
 
   const load = () => api('/api/admin/users').then(setUsers).catch((e) => setError(e.message));
   useEffect(() => { load(); }, []);
 
   const titles = useMemo(() => Object.fromEntries(modules.map((m) => [m.key, m.title])), [modules]);
-  const filtered = users.filter((u) => `${u.name} ${u.email}`.toLowerCase().includes(query.toLowerCase()));
+  // quem está online primeiro, depois quem entrou hoje; o resto continua em ordem de nome
+  const peso = (u) => (de(u)?.online ? 2 : de(u)?.hoje ? 1 : 0);
+  const filtered = users.filter((u) => `${u.name} ${u.email}`.toLowerCase().includes(query.toLowerCase()) && filtro[2](u))
+    .sort((x, y) => peso(y) - peso(x));
 
   const remove = async (u) => {
     if (!await confirmar({ titulo: `Excluir a conta de ${u.name}?`, mensagem: 'A pessoa perde o acesso ao HUB. Esta ação não pode ser desfeita.', confirmar: 'Excluir conta', perigo: true })) return;
@@ -141,6 +157,8 @@ function UsersTab({ modules }) {
     setError('');
     try { await api(`/api/admin/users/${u.id}/desbloquear`, { method: 'POST', body: {} }); setLink({ nome: u.name, aviso: 'Login desbloqueado: a pessoa já pode tentar entrar de novo.' }); } catch (e) { setError(e.message); }
   };
+
+  if (vendo) return <AtividadeUsuario id={vendo} sistemas={modules} onVoltar={() => setVendo(null)} />;
 
   return (
     <>
@@ -170,22 +188,34 @@ function UsersTab({ modules }) {
           <Search size={16} />
           <input placeholder="Buscar por nome ou e-mail" value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
+        {presenca?.disponivel && (
+          <div className="adm-chips">
+            {FILTROS.map(([k, rotulo, vale]) => (
+              <button type="button" key={k} className={quem === k ? 'on' : ''} aria-pressed={quem === k} onClick={() => setQuem(k)}>{rotulo} ({users.filter(vale).length})</button>
+            ))}
+          </div>
+        )}
         <Button onClick={() => setEditing({})}><Plus size={16} /> Nova conta</Button>
       </div>
-      <Alert>{error}</Alert>
+      <Alert>{error || erroPresenca}</Alert>
+      {presenca && !presenca.disponivel && <Alert kind="info">A medição de quem está online ainda não está ligada neste banco: falta rodar a migração (npm run migrate).</Alert>}
+      {presenca?.disponivel && (
+        <p className="muted small">Clique em uma pessoa para ver o tempo de uso e o que ela fez. “Online” é uma estimativa: atividade nos últimos {presenca.online_min} minutos. “Entrou hoje” é quem usou o HUB hoje, mesmo sem digitar a senha de novo. A lista se atualiza a cada minuto{presenca.desde ? `; a medição começou em ${quando(presenca.desde)}` : ''}.</p>
+      )}
 
       <Card className="table-card">
         <table className="table">
           <thead>
-            <tr><th>Nome</th><th>Sistemas e perfil</th><th>Situação</th><th /></tr>
+            <tr><th>Nome</th><th>Atividade</th><th>Sistemas e perfil</th><th>Situação</th><th /></tr>
           </thead>
           <tbody>
             {filtered.map((u) => (
               <tr key={u.id}>
                 <td>
-                  <div className="cell-strong">{u.name}</div>
+                  <button type="button" className="adm-nome" onClick={() => setVendo(u.id)} title="Ver atividade">{u.name}</button>
                   <div className="muted small">{u.email}</div>
                 </td>
+                <td>{presenca?.disponivel ? <Situacao p={de(u)} /> : <span className="muted small">—</span>}</td>
                 <td>
                   <div className="tags">
                     {Object.entries(u.access).map(([k, role]) => (
@@ -201,6 +231,7 @@ function UsersTab({ modules }) {
                   </div>
                 </td>
                 <td className="row-actions">
+                  <button className="icon-btn" title="Ver atividade" onClick={() => setVendo(u.id)}><Activity size={16} /></button>
                   <button className="icon-btn" title="Gerar link para criar nova senha" onClick={() => gerarLink(u)}><KeyRound size={16} /></button>
                   <button className="icon-btn" title="Desbloquear login (excesso de tentativas)" onClick={() => desbloquear(u)}><LockOpen size={16} /></button>
                   <button className="icon-btn" title="Editar" onClick={() => setEditing({ ...u, password: '' })}><Pencil size={16} /></button>
@@ -208,7 +239,7 @@ function UsersTab({ modules }) {
                 </td>
               </tr>
             ))}
-            {!filtered.length && <tr><td colSpan={4} className="muted center">Nenhuma conta encontrada</td></tr>}
+            {!filtered.length && <tr><td colSpan={5} className="muted center">{query ? 'Nenhuma conta encontrada' : filtro[3]}</td></tr>}
           </tbody>
         </table>
       </Card>
@@ -300,6 +331,7 @@ const ACAO = {
   login_falhou: 'Login errado', login_bloqueado: 'Login bloqueado (excesso de tentativas)', login_desbloqueado: 'Login desbloqueado',
   senha_alterada: 'Senha alterada', senha_redefinida: 'Senha redefinida pelo link', senha_link_pedido: 'Link de senha pedido', senha_link_gerado: 'Link de senha gerado pela administração',
   usuario_criado: 'Conta criada', usuario_alterado: 'Conta alterada', usuario_excluido: 'Conta excluída',
+  atividade_consultada: 'Atividade de uma conta consultada',
 };
 
 function AuditoriaTab() {
@@ -308,7 +340,7 @@ function AuditoriaTab() {
   useEffect(() => { api('/api/admin/auditoria').then(setLista).catch((e) => setErro(e.message)); }, []);
   return (
     <>
-      <p className="muted small">Últimos 300 eventos de segurança: logins errados e bloqueados, trocas de senha, criação e mudança de contas e perfis.</p>
+      <p className="muted small">Últimos 300 eventos de segurança: logins errados e bloqueados, trocas de senha, criação e mudança de contas e perfis, e consultas à atividade de uma conta.</p>
       <Alert>{erro}</Alert>
       <Card className="table-card">
         <table className="table">

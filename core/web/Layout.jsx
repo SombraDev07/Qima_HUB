@@ -3,11 +3,13 @@ import { LayoutGrid, Settings, LogOut, UserRound, FileSpreadsheet } from 'lucide
 import { sistemasComRelatorio } from './pages/Relatorios.jsx';
 import { useAuth } from './auth.jsx';
 import Bell from './Bell.jsx';
+import { usePresenca } from './presenca.js';
 
 export default function Layout({ children }) {
   const { user, logout, modules } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  usePresenca();
 
   return (
     <div className="app">

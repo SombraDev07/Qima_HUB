@@ -371,6 +371,7 @@ export default {
         VALUES ${linhas.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`, ...linhas.flat());
       const criados = await t.all("UPDATE frotas_pedidos SET codigo = 'FR-' || lpad(id::text, 5, '0') WHERE lote = ? RETURNING *", lote);
       await logs(t, req.user, criados.map((p) => [{ pedido: p.id }, 'Pedido criado', `Lote de ${qtd}`]));
+      req.alvo = criados.map((p) => p.codigo).sort().join(', ');
       if (enviar) await avisarNovos(t, req.user, await enviarPedidos(t, criados, req.user));
       return { criados: criados.length, enviados: enviar ? criados.length : 0 };
     }));
@@ -383,6 +384,7 @@ export default {
 
     r.put('/meus/pedidos/:id', sol, h(async (req, t) => {
       const p = await meuPedido(t, req);
+      req.alvo = p.codigo;
       if (!['rascunho', 'reprovado'].includes(p.status)) throw new RuleError('Este pedido já foi enviado e não pode mais ser alterado.');
       const v = fecharPrazo(await lerCampos(t, req.body || {}, { exigir: false }), p);
       const sets = Object.keys(v);
@@ -394,6 +396,7 @@ export default {
       const p = await meuPedido(t, req);
       if (!['rascunho', 'reprovado'].includes(p.status)) throw new RuleError('Este pedido já foi enviado.');
       const enviados = await enviarPedidos(t, [p], req.user);
+      req.alvo = p.codigo;
       await avisarNovos(t, req.user, enviados);
       return pedidoView(enviados[0]);
     }));
@@ -402,6 +405,7 @@ export default {
       const prontos = (await t.all("SELECT * FROM frotas_pedidos WHERE solicitante_id = ? AND status = 'rascunho' ORDER BY id", req.user.id)).filter(pedidoCompleto);
       if (!prontos.length) throw new RuleError('Nenhum rascunho completo para enviar.');
       const enviados = await enviarPedidos(t, prontos, req.user);
+      req.alvo = enviados.map((p) => p.codigo).join(', ');
       await avisarNovos(t, req.user, enviados);
       return { enviados: enviados.length };
     }));
@@ -412,8 +416,10 @@ export default {
     };
 
     r.delete('/meus/pedidos/reprovados', sol, h(async (req, t) => {
-      const lst = (await t.all("SELECT id FROM frotas_pedidos WHERE solicitante_id = ? AND status = 'reprovado'", req.user.id)).map((x) => x.id);
+      const alvo = await t.all("SELECT id, codigo FROM frotas_pedidos WHERE solicitante_id = ? AND status = 'reprovado'", req.user.id);
+      const lst = alvo.map((x) => x.id);
       if (lst.length) await apagarPedidos(t, ids(lst));
+      req.alvo = alvo.map((x) => x.codigo).join(', ');
       return { excluidos: lst.length };
     }));
 
@@ -421,6 +427,7 @@ export default {
       const p = await meuPedido(t, req);
       if (!['rascunho', 'solicitado', 'reprovado'].includes(p.status)) throw new RuleError('Pedido aprovado ou reservado não pode ser excluído. Fale com a central.');
       await apagarPedidos(t, ids([p.id]));
+      req.alvo = p.codigo;
     }));
 
     // ============================================================ SOLICITANTE — veículos e chamados
@@ -542,6 +549,7 @@ export default {
       const ok = await t.all(`UPDATE frotas_pedidos SET status = ?, resposta = COALESCE(?, resposta), analisado_at = now(), analisado_por = ?, updated_at = now()
         WHERE id IN (${ids(sel)}) AND status = 'solicitado' RETURNING id, codigo, solicitante_email`, status, motivo, req.user.name);
       ok.sort((a, b) => a.id - b.id);
+      req.alvo = ok.map((p) => p.codigo).join(', ');
       await logs(t, req.user, ok.map((p) => [{ pedido: p.id }, status === 'aprovado' ? 'Pedido aprovado' : 'Pedido reprovado', motivo]));
       return ok;
     }

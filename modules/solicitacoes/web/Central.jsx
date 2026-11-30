@@ -264,8 +264,8 @@ function Quadro({ api }) {
   const [sel, setSel] = useState(null);
   const [ext, setExt] = useState(false);
   const [base, setBase] = useState(false);
-  const load = () => api.get(`/central/pedidos${todos ? '?todos=1' : ''}`).then(setLista);
-  useEffect(() => { load(); const i = setInterval(load, 30000); return () => clearInterval(i); }, [todos]);
+  const load = (automatico = false) => api.get(`/central/pedidos${todos ? '?todos=1' : ''}`, { automatico: automatico === true }).then(setLista);
+  useEffect(() => { load(); const i = setInterval(() => load(true), 30000); return () => clearInterval(i); }, [todos]);
   const vis = (lista || []).filter((p) => !busca || norm(`${p.codigo} ${p.solicitante_nome} ${p.tipo_label} ${p.cod_visita || ''} ${p.titulo || ''} ${p.id_carga || ''}`).includes(norm(busca)));
   return (
     <>

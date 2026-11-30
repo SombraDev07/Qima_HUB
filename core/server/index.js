@@ -15,6 +15,7 @@ import {
 } from './lib/seguranca.js';
 import { loadModules, moduleSummary, moduleNotificacoes, registry } from './moduleLoader.js';
 import { adminRouter } from './admin.js';
+import { registrarUso, marcarUso, origemDe, limparAtividade } from './lib/atividade.js';
 import { relatorioDoSistemaRouter, relatoriosDaCentralRouter } from './relatorios.js';
 import { registrarPush, removerPush, contatoCentral, salvarContatoCentral } from './lib/app.js';
 import { aiIniciar } from './lib/ai.js';
@@ -60,6 +61,14 @@ app.use('/api', limitePorIp({ max: 900, nome: 'api' }));
 app.use('/api', semCache);
 app.use('/api', verificarOrigem);
 app.use('/api', loadUser);
+app.use('/api', registrarUso(registry)); // presença e registro das ações (lib/atividade.js)
+
+// Sinal enviado pelo site só quando a pessoa está de fato mexendo na tela (mouse, teclado, toque). Diz apenas o sistema aberto.
+app.post('/api/presenca', requireAuth, a(async (req, res) => {
+  const chave = String(req.body?.modulo || '');
+  if (!req.extTokenId) await marcarUso(req.user.id, origemDe(req), registry.has(chave) ? chave : 'hub');
+  res.json({ ok: true });
+}));
 
 // ---------- Autenticação ----------
 const aguarde = (res, min) => {
@@ -87,6 +96,8 @@ async function autenticar(req, res) {
   if (!user.active) { res.status(403).json({ error: 'Usuário desativado. Procure a administração.' }); return null; }
   await zerar([chaves[0], chaves[1]]);
   limparLimites().catch(() => {}); cleanExpiredSessions().catch(() => {}); // faxina barata (na Vercel não há processo em segundo plano)
+  await limparAtividade(); // apaga presença e ações mais antigas que o prazo de retenção
+  req.atividadeUsuario = { id: user.id, email }; // para o registro da ação "entrou"
   return user.id;
 }
 
@@ -94,6 +105,8 @@ app.post('/api/auth/login', a(async (req, res) => {
   const uid = await autenticar(req, res);
   if (!uid) return;
   await createSession(res, uid);
+  req.atividadeOrigem = 'site';
+  await marcarUso(uid, 'site');
   res.json({ ok: true });
 }));
 
@@ -101,6 +114,8 @@ app.post('/api/auth/login', a(async (req, res) => {
 app.post('/api/auth/app/login', a(async (req, res) => {
   const uid = await autenticar(req, res);
   if (!uid) return;
+  req.atividadeOrigem = 'app';
+  await marcarUso(uid, 'app');
   const t = await criarTokenApp(uid, { dispositivo: req.body?.dispositivo, ip: ipDe(req) });
   await auditar('app_login', { usuario: { id: uid, email: String(req.body?.email || '').toLowerCase() }, ip: ipDe(req), detalhe: String(req.body?.dispositivo || '').slice(0, 80) });
   res.json(t);
@@ -335,7 +350,8 @@ app.use((err, _req, res, _next) => {
 
 if (!SERVERLESS) {
   await cleanExpiredSessions();
-  setInterval(() => cleanExpiredSessions().catch(() => {}), 60 * 60 * 1000).unref();
+  await limparAtividade();
+  setInterval(() => { cleanExpiredSessions().catch(() => {}); limparAtividade(); }, 60 * 60 * 1000).unref();
   app.listen(PORT, () => console.log(`QIMA HUB API em http://localhost:${PORT}`));
 }
 

@@ -26,7 +26,7 @@ export async function api(path, { method = 'GET', body, automatico = false } = {
 export function moduleApi(key) {
   const base = `/api/m/${key}`;
   return {
-    get: (p) => api(base + p),
+    get: (p, { automatico = false } = {}) => api(base + p, { automatico }),
     post: (p, body = {}) => api(base + p, { method: 'POST', body }),
     put: (p, body = {}) => api(base + p, { method: 'PUT', body }),
     patch: (p, body = {}) => api(base + p, { method: 'PATCH', body }),

@@ -242,6 +242,7 @@ export default {
       const p = await meu(t, req);
       if (p.status !== 'rascunho') throw new RuleError('Só rascunhos podem ser excluídos.');
       await t.run('DELETE FROM hospedagens_pedidos WHERE id = ?', p.id);
+      req.alvo = p.codigo;
     }));
 
     r.post('/meus/:id/cancelar', sol, h(async (req, t) => {

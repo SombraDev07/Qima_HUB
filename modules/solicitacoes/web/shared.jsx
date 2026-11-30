@@ -606,8 +606,8 @@ export function Conversa({ api, pedido, lado, onNova }) {
   useEffect(() => { setMsgs(pedido.mensagens); }, [pedido]);
   useEffect(() => { fim.current?.scrollIntoView({ block: 'nearest' }); }, [msgs.length]);
   // busca só a conversa (não o pedido inteiro) e não consulta com a aba em segundo plano
-  const atualizar = () => { if (document.hidden) return; api.get(`/pedidos/${pedido.id}/mensagens${lado === 'central' ? '?lado=central' : ''}`).then((p) => setMsgs(p.mensagens)).catch(() => {}); };
-  useEffect(() => { const i = setInterval(atualizar, 20000); return () => clearInterval(i); }, [pedido.id]);
+  const atualizar = (automatico = false) => { if (document.hidden) return; api.get(`/pedidos/${pedido.id}/mensagens${lado === 'central' ? '?lado=central' : ''}`, { automatico: automatico === true }).then((p) => setMsgs(p.mensagens)).catch(() => {}); };
+  useEffect(() => { const i = setInterval(() => atualizar(true), 20000); return () => clearInterval(i); }, [pedido.id]);
   const enviar = async () => {
     if (!t.trim()) return;
     setBusy(true);

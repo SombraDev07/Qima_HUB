@@ -237,8 +237,8 @@ function Solicitacoes({ api }) {
   const [tipo, setTipo] = useState('');
   const [aberta, setAberta] = useState(null);
   const [nova, setNova] = useState(false);
-  const load = () => api.get('/central/solicitacoes').then(setLista);
-  useEffect(() => { load(); const i = setInterval(load, 30000); return () => clearInterval(i); }, []);
+  const load = (automatico = false) => api.get('/central/solicitacoes', { automatico: automatico === true }).then(setLista);
+  useEffect(() => { load(); const i = setInterval(() => load(true), 30000); return () => clearInterval(i); }, []);
   const all = lista || [];
   const f = ABAS.find((a) => a.k === aba).f;
   const vis = all.filter((s) => f(s) && (!busca || norm(`${s.codigo} ${s.colaborador || ''} ${s.projeto} ${s.base} ${s.solicitante_nome}`).includes(norm(busca))) && (!tipo || s.itens.some((i) => i.tipo === tipo)));

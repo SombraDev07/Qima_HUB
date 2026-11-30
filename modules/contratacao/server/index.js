@@ -179,6 +179,7 @@ export default {
       const p = await meu(t, req);
       if (!['rascunho', 'cancelado'].includes(p.status)) throw new RuleError('Só rascunhos e pedidos cancelados podem ser excluídos.');
       await t.run('DELETE FROM contratacao_pedidos WHERE id = ?', p.id);
+      req.alvo = p.codigo;
     }));
 
     r.post('/anexos/:anexoId/demissao', sol, h(async (req, t) => {

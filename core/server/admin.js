@@ -6,6 +6,7 @@ import { registry, versoesDoBanco } from './moduleLoader.js';
 import { aiCarregar, aiConfigPublica, aiSalvar, aiTestar, aiUso } from './lib/ai.js';
 import { contatoCentral, salvarContatoCentral } from './lib/app.js';
 import { ErroRelatorio, enviarExcel, gerarExcel, sistemasComRelatorio } from './relatorios.js';
+import { rotasAtividade } from './adminAtividade.js';
 
 // 'rtv' existe como perfil, mas ainda não dá acesso a nenhuma tela (ver moduleLoader.js).
 const ROLES = new Set(['solicitante', 'central', 'ambos', 'rtv']);
@@ -31,6 +32,8 @@ function validateUser(body, { creating }) {
 
 export function adminRouter() {
   const r = express.Router();
+
+  rotasAtividade(r); // quem está online, tempo de uso e o que cada pessoa fez (adminAtividade.js)
 
   // ---------- Usuários ----------
   r.get('/users', a(async (_req, res) => {
