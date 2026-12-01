@@ -163,9 +163,14 @@ export default {
      * Liga o passageiro ao banco de pessoas da Contratação e devolve o id da pessoa.
      * Acha a pessoa pelo id escolhido (já conferido em completarDaBase), pelo CPF ou pelo e-mail; se não existir, cadastra.
      * Num cadastro existente só PREENCHE o que estiver vazio: nunca sobrescreve CPF, RG, nascimento, telefone ou BU (quem corrige é o RH).
+     * Correção (Strix, 01/12/2026): só grava de volta no cadastro quando a pessoa foi ESCOLHIDA DA LISTA (pessoa_id, cuja
+     * identidade completarDaBase já conferiu pelo CPF). Achada só por CPF ou e-mail digitado (sem pessoa_id) é usada para
+     * ligar o passageiro ao registro certo, mas não grava nada nele: um texto digitado não pode autorizar escrever no
+     * cadastro de outra pessoa que não foi selecionada.
      */
     async function sincronizarPessoa(t, x) {
-      let pessoa = x.pessoa_id ? await t.get('SELECT id, email FROM contratacao_banco WHERE id = ?', x.pessoa_id) : null;
+      const escolhidaDaLista = x.pessoa_id != null;
+      let pessoa = escolhidaDaLista ? await t.get('SELECT id, email FROM contratacao_banco WHERE id = ?', x.pessoa_id) : null;
       if (!pessoa) pessoa = await t.get("SELECT id, email FROM contratacao_banco WHERE regexp_replace(COALESCE(cpf,''), '\\D', '', 'g') = ? ORDER BY demitido, id DESC LIMIT 1", x.cpf);
       if (!pessoa) pessoa = await t.get('SELECT id, email FROM contratacao_banco WHERE lower(email) = ?', x.email);
       if (!pessoa) {
@@ -173,6 +178,7 @@ export default {
           VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_DATE) RETURNING id`, x.nome, x.email, x.cpf, x.rg, x.nascimento, x.telefone, x.bu);
         return novo.id;
       }
+      if (!escolhidaDaLista) return pessoa.id; // achada só por CPF/e-mail digitado: liga o passageiro, mas não altera o cadastro
       // e-mail só entra se a pessoa não tinha e ninguém mais usa (o e-mail é único no banco)
       const livre = !pessoa.email && !(await t.get('SELECT 1 FROM contratacao_banco WHERE lower(email) = ? AND id <> ?', x.email, pessoa.id));
       await t.run(`UPDATE contratacao_banco SET cpf = COALESCE(NULLIF(cpf, ''), ?), rg = COALESCE(NULLIF(rg, ''), ?), nascimento = COALESCE(nascimento, ?),

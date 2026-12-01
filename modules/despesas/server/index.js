@@ -394,10 +394,17 @@ export default {
     r.post('/central/notas/:id/ok', cen, h(async (req, t) => {
       const n = await notaAberta(t, req.params.id, req);
       if (!(n.valor > 0)) throw new RuleError('A nota está sem valor.');
+      // mesma trava da aprovação em lote: nota com alerta sério (duplicada, valor/data/CNPJ/número alterados)
+      // só é aprovada individualmente se a central disser que viu o alerta (corrige achado do Strix, 01/12/2026)
+      const vista = await notaView(t, n.id, { comDuplicados: true });
+      const alertaSerio = vista.alertas.filter((x) => PEDEM_CONFIRMACAO.includes(x.tipo));
+      if (alertaSerio.length && !req.body?.ciente_alerta) {
+        throw new RuleError(`Confira o alerta antes de aprovar ${n.codigo}: ${alertaSerio.map((x) => x.texto).join('; ')}.`, 409);
+      }
       const aprovado = req.body?.valor_aprovado != null ? parseValor(req.body.valor_aprovado) : n.valor;
       if (!(aprovado > 0) || aprovado > n.valor) throw new RuleError('Valor aprovado inválido (máximo: valor da nota).');
       await t.run("UPDATE despesas_notas SET status = 'ok', valor_aprovado = ?, motivo_recusa = NULL, analisado_por = ?, analisado_at = now() WHERE id = ?", aprovado, req.user.id, n.id);
-      await log(t, n.pedido_id, n.id, req.user, `${n.codigo} aprovada`, brMoney(aprovado));
+      await log(t, n.pedido_id, n.id, req.user, `${n.codigo} aprovada`, brMoney(aprovado) + (alertaSerio.length ? ' · confirmou o alerta' : ''));
       return { pedido: await concluir(t, n.pedido_id, req.user) };
     }));
 

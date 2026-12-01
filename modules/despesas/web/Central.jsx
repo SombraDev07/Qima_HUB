@@ -125,8 +125,19 @@ function NotaAnalise({ module, api, cfg, nota, indice, aberto, onReload }) {
   const pode = aberto && ['aguardando', 'ok', 'recusada'].includes(n.status);
   const ia = n.ia_status === 'ok';
 
+  const confirmar = useConfirm();
   const salvar = async (campos) => { const r = await run(() => api.patch(`/central/notas/${n.id}`, campos), `${n.codigo} atualizada`); if (r) { setEditar(false); onReload(); } };
-  const ok = async () => { if (await run(() => api.post(`/central/notas/${n.id}/ok`), `${n.codigo} aprovada`)) onReload(); };
+  const ok = async () => {
+    // mesma lista do servidor (PEDEM_CONFIRMACAO em server/regras.js)
+    const graves = ['duplicada', 'valor_alterado', 'data_alterada', 'cnpj_alterado', 'nf_alterada'];
+    const comAlerta = n.alertas.filter((a) => graves.includes(a.tipo));
+    if (comAlerta.length && !(await confirmar({
+      titulo: 'Aprovar mesmo com alerta?',
+      mensagem: <>Confira antes de aprovar <b>{n.codigo}</b>:<br /><br />{comAlerta.map((a) => a.texto).join(' · ')}</>,
+      confirmar: 'Conferi, aprovar', perigo: true,
+    }))) return;
+    if (await run(() => api.post(`/central/notas/${n.id}/ok`, { ciente_alerta: comAlerta.length > 0 }), `${n.codigo} aprovada`)) onReload();
+  };
   const doRecusar = async (motivo) => { if (await run(() => api.post(`/central/notas/${n.id}/recusar`, { motivo }), `${n.codigo} recusada`)) { setRecusar(false); onReload(); } };
   const reabrir = async () => { if (await run(() => api.post(`/central/notas/${n.id}/reabrir`), `${n.codigo} voltou para análise`)) onReload(); };
   const conferir = async () => { const r = await run(() => api.get(`/pedidos/${n.pedido_id}`)); if (r) setN(r.notas.find((x) => x.id === n.id) || n); };
