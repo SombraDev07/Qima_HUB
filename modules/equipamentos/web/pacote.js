@@ -1,6 +1,6 @@
 // Pacote de termos: gera o termo de cada pessoa com equipamento e baixa todos num PDF só.
-export async function baixarPacote(api, corpo) {
-  const r = await api.post('/pacote-termos', corpo);
+export async function baixarPacote(api, corpo, rota = '/pacote-termos') {
+  const r = await api.post(rota, corpo);
   const a = document.createElement('a');
   a.href = `/api/m/equipamentos/pacote-termos/pdf?ids=${r.termos.map((t) => t.id).join(',')}`;
   a.download = '';
@@ -10,4 +10,4 @@ export async function baixarPacote(api, corpo) {
   return r;
 }
 
-export const avisoPacote = (r) => `${r.termos.length} termo(s) no pacote${r.sem_vinculo ? ` · ${r.sem_vinculo} equipamento(s) sem auditor ficaram de fora` : ''}`;
+export const avisoPacote = (r) => (r.termos.length === 1 ? `Termo ${r.termos[0].numero} de ${r.termos[0].nome} baixado` : `${r.termos.length} termos baixados num PDF só`);

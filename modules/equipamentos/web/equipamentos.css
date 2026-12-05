@@ -68,6 +68,8 @@ button.eq-kpi:hover { border-color: #0c303e; }
 .eq-receb { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 280px); gap: 10px; align-items: center; background: #f4f6f8; border-radius: 8px; padding: 9px 12px; font-size: 14px; }
 .eq-receb select { width: 100%; min-width: 0; }
 .eq-receb > .eq-st { justify-self: end; }
+.eq-resp { flex-wrap: wrap; gap: 8px; }
+.eq-resp-acoes { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 @media (max-width: 640px) { .eq-receb { grid-template-columns: minmax(0, 1fr); } }
 
 /* periféricos no cadastro do notebook */

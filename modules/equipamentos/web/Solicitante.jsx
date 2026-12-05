@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Route, Routes } from 'react-router-dom';
-import { Plus, Send, Repeat, Undo2, Pencil, Trash2, UserRound, CheckCircle2, PackageOpen } from 'lucide-react';
+import { FileText, Files, Plus, Send, Repeat, Undo2, Pencil, Trash2, UserRound, CheckCircle2, PackageOpen } from 'lucide-react';
 import { Badge, Button, Card, Empty, FiltroSelect, PageHeader, fmtDate, fmtDateTime, norm, useAction, useConfirm } from '@hub';
 import PainelLider from './Painel.jsx';
 import PedidoEquipamentos from './Pedido.jsx';
+import { avisoPacote, baixarPacote } from './pacote.js';
 import { Barra, Kpi, PedidoModal, Status, UsuarioModal, dash, qtdTipo, useSelecao } from './shared.jsx';
 
 const KPIS = ['rascunho', 'enviado', 'reservado', 'em_uso', 'devolucao_pendente'];
@@ -142,6 +143,8 @@ function Responsaveis({ api }) {
   const confirmarLeitura = (ks) => acao(() => api.post('/responsaveis/leitura', { ids: idsDe(ks) }), (r) => `${r.confirmados} equipamento(s) confirmado(s) nesta semana`);
   const todos = vis.length > 0 && vis.every((g) => sel.has(g.k));
   const ks = [...sel];
+  // um termo por pessoa; vários saem juntos num PDF só
+  const termos = (lista) => acao(() => baixarPacote(api, { ids: idsDe(lista) }, '/responsaveis/termos'), avisoPacote);
 
   return (
     <>
@@ -152,6 +155,7 @@ function Responsaveis({ api }) {
         <FiltroSelect label="Base" value={base} onChange={setBase} options={cfg?.bases || []} />
       </div>
       <Barra n={ks.length} vazio="Selecione responsáveis para ações em massa">
+        <Button variant="outline" disabled={!vis.length || busy} onClick={() => termos(ks.length ? ks : vis.map((g) => g.k))}><Files size={15} /> {ks.length ? 'Gerar termos dos selecionados' : 'Gerar todos os termos'}</Button>
         <Button variant="outline" disabled={!ks.length || busy} onClick={() => confirmarLeitura(ks)}><CheckCircle2 size={15} /> Confirmar leitura da semana</Button>
         <Button variant="outline" disabled={!ks.length || busy} onClick={() => trocar(ks)}><Repeat size={15} /> Solicitar troca</Button>
         <Button variant="outline" disabled={!ks.length || busy} onClick={() => setUsuario({ ids: idsDe(ks), titulo: 'Substituir usuário' })}><UserRound size={15} /> Substituir usuário</Button>
@@ -182,6 +186,7 @@ function Responsaveis({ api }) {
                         : <Badge tone="warning">Pendente ({lidos}/{g.eqs.length})</Badge>}
                     </td>
                     <td className="eq-acoes">
+                      <Button className="btn-sm" onClick={() => termos([g.k])} disabled={busy}><FileText size={13} /> Gerar termo</Button>
                       <Button variant="outline" className="btn-sm" onClick={() => setUsuario({ ids: idsDe([g.k]), titulo: g.nome ? 'Substituir usuário' : 'Adicionar usuário' })}>{g.nome ? 'Substituir' : 'Adicionar usuário'}</Button>
                       <Button variant="outline" className="btn-sm" onClick={() => devolver([g.k])} disabled={pend || busy}>Devolver</Button>
                     </td>

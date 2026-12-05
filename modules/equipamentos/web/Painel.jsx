@@ -40,7 +40,7 @@ export default function PainelLider({ api, liderId, versao, onMudou }) {
   useEffect(() => { setP(null); limpar(); load(); }, [liderId]);
   useEffect(() => { if (p) load(); }, [versao]);
 
-  const gerar = async (auditorId) => { if (await run(() => api.post('/termos', { lider_id: liderId, auditor_id: auditorId }), (t) => `Termo ${t.numero} gerado para ${t.nome}`)) load(); };
+  const gerar = async (auditorId, nome) => { if (await run(() => api.post('/termos', { lider_id: liderId, auditor_id: auditorId, nome }), (t) => `Termo ${t.numero} gerado para ${t.nome}`)) load(); };
   const todos = async () => { if (await run(() => baixarPacote(api, { lider_id: liderId }), avisoPacote)) load(); };
   const vincular = async (lista, auditorId) => {
     const ok = await run(() => api.post('/painel/vincular', { ids: lista, auditor_id: auditorId }),
@@ -65,11 +65,15 @@ export default function PainelLider({ api, liderId, versao, onMudou }) {
           : <p className="small muted eq-m0">Nenhum equipamento em uso {meu ? 'com você' : 'com o líder'}.</p>}
       </section>
 
-      {p.outros.length > 0 && (
+      {p.pessoas.length > 0 && (
         <section>
           <div className="eq-ps-top"><h3>Com outras pessoas ({p.outros.length})</h3></div>
-          <p className="small muted eq-m0">Sem vínculo com auditor: não entram em nenhum termo.</p>
-          <ul>{p.outros.map((e) => <Item key={e.id} e={{ ...e, modelo: `${e.modelo} — ${e.colaborador}` }}>{caixa(e)}</Item>)}</ul>
+          {p.pessoas.map((x) => (
+            <div key={x.nome} className="eq-aud">
+              <div className="eq-ps-top"><b>{x.nome}</b><Termo termo={x.termo} gerar={() => gerar(null, x.nome)} busy={busy} /></div>
+              <ul>{x.itens.map((e) => <Item key={e.id} e={e}>{caixa(e)}</Item>)}</ul>
+            </div>
+          ))}
         </section>
       )}
 
@@ -87,7 +91,7 @@ export default function PainelLider({ api, liderId, versao, onMudou }) {
 
       <section>
         <div className="eq-ps-top"><h3>Com auditores ({p.auditores.reduce((n, a) => n + a.itens.length, 0)})</h3></div>
-        {!p.auditores.length && <p className="small muted eq-m0">Nenhum auditor vinculado {meu ? 'a você' : 'a este líder'} em Administração › Hierarquia.</p>}
+        {!p.auditores.length && <p className="small muted eq-m0">{p.disponiveis.length ? 'Nenhum equipamento passado a auditores.' : `Nenhum auditor vinculado ${meu ? 'a você' : 'a este líder'} em Administração › Hierarquia.`}</p>}
         {p.auditores.map((a) => (
           <div key={a.id} className="eq-aud">
             <div className="eq-ps-top"><b>{a.nome}</b>{a.itens.length ? <Termo termo={a.termo} gerar={() => gerar(a.id)} busy={busy} /> : <span className="small muted">sem equipamentos</span>}</div>
@@ -102,7 +106,7 @@ export default function PainelLider({ api, liderId, versao, onMudou }) {
         ))}
       </section>
 
-      {(p.comigo.itens.length > 0 || p.auditores.some((a) => a.itens.length)) && (
+      {(p.comigo.itens.length > 0 || p.outros.length > 0 || p.auditores.some((a) => a.itens.length)) && (
         <Button className="btn-sm" onClick={todos} disabled={busy}><Files size={14} /> Gerar todos os termos (PDF)</Button>
       )}
 

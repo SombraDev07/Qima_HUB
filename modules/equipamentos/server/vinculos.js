@@ -2,13 +2,22 @@
 //  - líder de um equipamento = conta em equipamentos_itens.solicitante_id
 //  - auditor = pessoa do banco da Contratação (equipamentos_itens.auditor_id)
 //  - "com o líder" = em uso, sem auditor e sem outro nome no campo colaborador
+//  - "outra pessoa" = nome no campo colaborador que não é auditor: também tem termo, só com o nome
 const EM_USO = "status IN ('em_uso','devolucao_pendente')";
 const COLS = 'id, tipo, modelo, patrimonio, serie, hostname, so, mac, datto, headset, kit, colaborador, auditor_id, status, solicitacao_id';
 const igual = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 const comLider = (e, lider) => !e.auditor_id && (!e.colaborador || igual(e.colaborador, lider.name));
+const deOutro = (e, lider) => !e.auditor_id && !comLider(e, lider);
+const nomesDeOutros = (itens, lider) => {
+  const m = new Map();
+  for (const e of itens) if (deOutro(e, lider) && !m.has(e.colaborador.trim().toLowerCase())) m.set(e.colaborador.trim().toLowerCase(), e.colaborador);
+  return [...m.values()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+};
 const numeros = (v) => v.map(Number).filter(Number.isInteger).join(',') || '0';
 // só entra no termo o e-mail da empresa; e-mail pessoal do banco de candidatos não sai
 const corporativo = (email) => (/@([\w-]+\.)*qima(\.[a-z]+)+$/i.test(email || '') ? email : '');
+
+const detalheDe = (a) => [a.funcao, a.cidade].filter(Boolean).join(' · ');
 
 const doTermo = (e) => ({
   id: e.id, tipo: e.tipo, modelo: e.modelo, patrimonio: e.patrimonio, serie: e.serie, hostname: e.hostname, so: e.so, mac: e.mac,
@@ -24,46 +33,60 @@ export function criarVinculos({ auditoresDoLider }) {
       u.id IN (SELECT user_id FROM hierarquia_lideres) OR u.id IN (SELECT solicitante_id FROM equipamentos_itens WHERE solicitante_id IS NOT NULL))
     ORDER BY na_hierarquia DESC, u.name`);
 
-  /** Auditores do líder em Administração › Hierarquia. Quem não tem auditor cadastrado lá não passa equipamento. */
+  const administrador = async (t, id) => !!(await t.get('SELECT 1 AS x FROM users WHERE id = ? AND is_admin', id));
+
+  /**
+   * Pessoas a quem o líder pode passar equipamento: os auditores dele em Administração › Hierarquia.
+   * O administrador do HUB não depende da Hierarquia: todo o banco da Contratação fica vinculado a ele.
+   */
   async function auditoresDisponiveis(t, liderId) {
-    const ids = await auditoresDoLider(liderId, t);
-    if (!ids?.length) return [];
-    return t.all(`SELECT id, nome, funcao, cidade FROM contratacao_banco WHERE NOT demitido AND id IN (${numeros(ids)}) ORDER BY nome`);
+    let filtro = '';
+    if (!(await administrador(t, liderId))) {
+      const ids = await auditoresDoLider(liderId, t);
+      if (!ids?.length) return [];
+      filtro = ` AND id IN (${numeros(ids)})`;
+    }
+    return t.all(`SELECT id, nome, funcao, cidade FROM contratacao_banco WHERE NOT demitido${filtro} ORDER BY nome LIMIT 5000`);
   }
 
-  /** Retrato do termo de uma pessoa hoje; null se ela não estiver com nenhum equipamento. */
-  async function retrato(t, lider, auditorId, itens) {
-    const meus = itens.filter((e) => (auditorId ? e.auditor_id === auditorId : comLider(e, lider)));
+  /**
+   * Retrato do termo de uma pessoa hoje; null se ela não estiver com nenhum equipamento.
+   * auditorId: auditor da Hierarquia · nome: outra pessoa (só o nome sai no termo) · nenhum dos dois: o líder.
+   */
+  async function retrato(t, lider, itens, auditorId, nome) {
+    const meus = itens.filter((e) => (auditorId ? e.auditor_id === auditorId : nome ? deOutro(e, lider) && igual(e.colaborador, nome) : comLider(e, lider)));
     if (!meus.length) return null;
-    const p = auditorId
-      ? await t.get('SELECT nome, email, funcao, cidade FROM contratacao_banco WHERE id = ?', auditorId)
-      : await t.get('SELECT funcao, cidade FROM contratacao_banco WHERE lower(email) = lower(?)', lider.email);
+    let p = null;
+    if (auditorId) p = await t.get('SELECT nome, email, funcao, cidade FROM contratacao_banco WHERE id = ?', auditorId);
+    else if (!nome) p = await t.get('SELECT funcao, cidade FROM contratacao_banco WHERE lower(email) = lower(?)', lider.email);
     if (auditorId && !p) return null;
     const base = await t.get('SELECT base FROM equipamentos_itens WHERE id = ?', meus[0].id);
     return {
-      tipo: auditorId ? 'auditor' : 'lider',
+      tipo: auditorId ? 'auditor' : nome ? 'pessoa' : 'lider',
       local: p?.cidade || base?.base || '',
       lider: lider.name,
       pessoa: {
-        nome: auditorId ? p.nome : lider.name, email: auditorId ? corporativo(p.email) : lider.email,
+        nome: auditorId ? p.nome : nome ? meus[0].colaborador : lider.name,
+        email: auditorId ? corporativo(p.email) : nome ? '' : lider.email,
         cargo: p?.funcao || '', unidade: p?.cidade || '',
       },
       itens: meus.map(doTermo),
     };
   }
 
-  const ultimo = (t, liderId, auditorId) => t.get(`SELECT id, numero, nome, chave, created_at FROM equipamentos_termos
-    WHERE lider_id = ? AND auditor_id IS NOT DISTINCT FROM ?::int ORDER BY id DESC LIMIT 1`, liderId, auditorId);
+  const ultimo = (t, liderId, auditorId, nome) => t.get(`SELECT id, numero, nome, chave, created_at FROM equipamentos_termos
+    WHERE lider_id = ? AND auditor_id IS NOT DISTINCT FROM ?::int AND (dados->>'tipo' = 'pessoa') = (?::text IS NOT NULL)
+      AND (?::text IS NULL OR lower(nome) = lower(?::text)) ORDER BY id DESC LIMIT 1`, liderId, auditorId, nome, nome, nome);
   const resumo = (x) => ({ id: x.id, numero: x.numero, nome: x.nome, created_at: x.created_at });
 
   /** Emite o termo; se nada mudou desde o último dessa pessoa, devolve o mesmo (mesmo número para assinar). */
-  async function emitir(t, liderId, auditorId, user) {
+  async function emitir(t, liderId, auditorId, user, nome = null) {
     const lider = await conta(t, liderId);
     if (!lider) return null;
-    const dados = await retrato(t, lider, auditorId, await doLider(t, liderId));
+    const dados = await retrato(t, lider, await doLider(t, liderId), auditorId, nome);
     if (!dados) return null;
     const chave = JSON.stringify(dados);
-    const anterior = await ultimo(t, liderId, auditorId);
+    const anterior = await ultimo(t, liderId, auditorId, nome);
     if (anterior?.chave === chave) return resumo(anterior);
     const novo = await t.get(`INSERT INTO equipamentos_termos (lider_id, auditor_id, nome, dados, chave, criado_por, criado_por_nome)
       VALUES (?, ?, ?, ?::text::jsonb, ?, ?, ?) RETURNING id`, liderId, auditorId, dados.pessoa.nome, chave, chave, user.id, user.name);
@@ -71,33 +94,49 @@ export function criarVinculos({ auditoresDoLider }) {
       RETURNING id, numero, nome, created_at`, novo.id));
   }
 
-  /** Termos de todos que estão com equipamento do líder (ou só dos que têm item daquele pedido): um por pessoa. */
-  async function emitirTodos(t, liderId, user, solicitacaoId = null) {
+  /** Um termo para cada pessoa que está com algum dos equipamentos do líder que passam no filtro. */
+  async function emitirTodos(t, liderId, user, filtro = () => true) {
     const lider = await conta(t, liderId);
-    if (!lider) return { termos: [], sem_vinculo: 0 };
-    const itens = (await doLider(t, liderId)).filter((e) => !solicitacaoId || e.solicitacao_id === solicitacaoId);
-    const pessoas = [...(itens.some((e) => comLider(e, lider)) ? [null] : []), ...new Set(itens.map((e) => e.auditor_id).filter(Boolean))];
+    if (!lider) return { termos: [] };
+    const itens = (await doLider(t, liderId)).filter(filtro);
+    const pessoas = [
+      ...(itens.some((e) => comLider(e, lider)) ? [[null, null]] : []),
+      ...[...new Set(itens.map((e) => e.auditor_id).filter(Boolean))].map((id) => [id, null]),
+      ...nomesDeOutros(itens, lider).map((nome) => [null, nome]),
+    ];
     const termos = [];
-    for (const auditorId of pessoas) {
-      const x = await emitir(t, liderId, auditorId, user);
+    for (const [auditorId, nome] of pessoas) {
+      const x = await emitir(t, liderId, auditorId, user, nome);
       if (x) termos.push(x);
     }
-    return { termos, sem_vinculo: itens.filter((e) => !e.auditor_id && !comLider(e, lider)).length };
+    return { termos };
   }
 
-  /** Equipamentos de um pedido do líder, com quem está cada um e os termos em dia dessas pessoas. */
+  /** Quem já aparece pelo nome e hoje é auditor do líder (cadastrado depois) passa a ficar vinculado. */
+  async function ligarAuditores(t, liderId, itemIds) {
+    const lider = await conta(t, liderId);
+    const disponiveis = await auditoresDisponiveis(t, liderId);
+    for (const e of (await doLider(t, liderId)).filter((x) => itemIds.includes(x.id) && deOutro(x, lider))) {
+      const mesmos = disponiveis.filter((a) => igual(a.nome, e.colaborador));
+      if (mesmos.length === 1) await t.run('UPDATE equipamentos_itens SET auditor_id = ?, updated_at = now() WHERE id = ?', mesmos[0].id, e.id);
+    }
+  }
+
+  /** Equipamentos de um pedido do líder e todos os responsáveis dele (ele, auditores e outras pessoas). */
   async function doPedido(t, liderId, solicitacaoId) {
     const p = await painel(t, liderId);
     const itens = await t.all(`SELECT ${COLS} FROM equipamentos_itens WHERE solicitacao_id = ? AND solicitante_id = ? ORDER BY tipo, patrimonio`, solicitacaoId, liderId);
     const meus = new Set(p.comigo.itens.map((e) => e.id));
-    const tem = (lista) => lista.some((e) => e.solicitacao_id === solicitacaoId);
+    const pessoa = (chave, tipo, nome, x, extra = {}) => ({ chave, tipo, nome, qtd: x.itens.length, termo: x.termo, ...extra });
     return {
-      itens: itens.map((e) => ({ ...e, com_lider: meus.has(e.id) })),
-      disponiveis: p.disponiveis,
-      pessoas: [
-        ...(tem(p.comigo.itens) ? [{ auditor_id: null, nome: p.lider.nome, qtd: p.comigo.itens.length, termo: p.comigo.termo }] : []),
-        ...p.auditores.filter((a) => tem(a.itens)).map((a) => ({ auditor_id: a.id, nome: a.nome, qtd: a.itens.length, termo: a.termo })),
+      itens: itens.map((e) => ({ ...e, com: e.auditor_id ? `a:${e.auditor_id}` : meus.has(e.id) ? '' : `p:${e.colaborador}`.toLowerCase() })),
+      responsaveis: [
+        pessoa('', 'lider', p.lider.nome, p.comigo),
+        ...p.auditores.map((a) => pessoa(`a:${a.id}`, 'auditor', a.nome, a, { auditor_id: a.id, ...p.disponiveis.find((x) => x.id === a.id) && { detalhe: detalheDe(p.disponiveis.find((x) => x.id === a.id)) } })),
+        ...p.pessoas.map((x) => pessoa(`p:${x.nome}`.toLowerCase(), 'pessoa', x.nome, x)),
       ],
+      tem_auditores: p.disponiveis.length > 0,
+      sem_equipamento: p.disponiveis.filter((a) => !p.auditores.some((x) => x.id === a.id)).map((a) => ({ chave: `a:${a.id}`, auditor_id: a.id, tipo: 'auditor', nome: a.nome, detalhe: detalheDe(a) })),
     };
   }
 
@@ -132,7 +171,7 @@ export function criarVinculos({ auditoresDoLider }) {
       if (!liderId) continue;
       const lider = await conta(t, liderId);
       let auditorId = null;
-      if ((!semLider || achado) && e.colaborador && lider && !igual(e.colaborador, lider.name)) {
+      if ((!semLider || achado || await administrador(t, liderId)) && e.colaborador && lider && !igual(e.colaborador, lider.name)) {
         const mesmos = (await auditoresDisponiveis(t, liderId)).filter((a) => igual(a.nome, e.colaborador));
         if (mesmos.some((a) => a.id === e.auditor_id)) auditorId = e.auditor_id;
         else if (mesmos.length === 1) auditorId = mesmos[0].id;
@@ -152,31 +191,38 @@ export function criarVinculos({ auditoresDoLider }) {
   /** O que está com o líder, com cada auditor e com outras pessoas, e a situação do termo de cada um. */
   async function painel(t, liderId) {
     const lider = await conta(t, liderId);
-    if (!lider) return { lider: null, comigo: { itens: [] }, auditores: [], outros: [], disponiveis: [], termos: [] };
+    if (!lider) return { lider: null, comigo: { itens: [] }, auditores: [], outros: [], pessoas: [], disponiveis: [], termos: [] };
     const itens = await doLider(t, liderId);
-    const situacao = async (auditorId) => {
-      const dados = await retrato(t, lider, auditorId, itens);
-      const x = dados ? await ultimo(t, liderId, auditorId) : null;
+    const situacao = async (auditorId, nome = null) => {
+      const dados = await retrato(t, lider, itens, auditorId, nome);
+      const x = dados ? await ultimo(t, liderId, auditorId, nome) : null;
       return x && x.chave === JSON.stringify(dados) ? resumo(x) : null; // só o termo que ainda bate com o que a pessoa tem
     };
-    // todos os auditores da Hierarquia (mesmo sem equipamento) e quem ainda tem equipamento, mesmo que já tenha saído dela
+    // todos os auditores da Hierarquia (mesmo sem equipamento) e quem ainda tem equipamento, mesmo que já tenha saído dela.
+    // Para o administrador (banco inteiro) a lista mostra só quem tem equipamento; os demais ficam nas caixas de escolha.
     const disponiveis = await auditoresDisponiveis(t, liderId);
-    const nomes = new Map(disponiveis.map((a) => [a.id, a.nome]));
-    for (const e of itens) if (e.auditor_id && !nomes.has(e.auditor_id)) nomes.set(e.auditor_id, e.colaborador);
+    const todos = await administrador(t, liderId);
+    const nomes = new Map(todos ? [] : disponiveis.map((a) => [a.id, a.nome]));
+    for (const e of itens) if (e.auditor_id && !nomes.has(e.auditor_id)) nomes.set(e.auditor_id, disponiveis.find((a) => a.id === e.auditor_id)?.nome || e.colaborador);
     const auditores = [];
     for (const [id, nome] of nomes) {
       const meus = itens.filter((e) => e.auditor_id === id);
       auditores.push({ id, nome, itens: meus, termo: meus.length ? await situacao(id) : null });
     }
+    const pessoas = [];
+    for (const nome of nomesDeOutros(itens, lider)) {
+      pessoas.push({ nome, itens: itens.filter((e) => deOutro(e, lider) && igual(e.colaborador, nome)), termo: await situacao(null, nome) });
+    }
     return {
       lider: { id: lider.id, nome: lider.name },
       comigo: { itens: itens.filter((e) => comLider(e, lider)), termo: await situacao(null) },
       auditores: auditores.sort((a, b) => String(a.nome).localeCompare(String(b.nome), 'pt-BR')),
-      outros: itens.filter((e) => !e.auditor_id && !comLider(e, lider)),
+      outros: itens.filter((e) => deOutro(e, lider)),
+      pessoas,
       disponiveis,
       termos: await t.all('SELECT id, numero, nome, created_at FROM equipamentos_termos WHERE lider_id = ? ORDER BY id DESC LIMIT 20', liderId),
     };
   }
 
-  return { lideres, auditoresDisponiveis, emitir, emitirTodos, sincronizar, painel, doPedido };
+  return { lideres, auditoresDisponiveis, emitir, emitirTodos, ligarAuditores, sincronizar, painel, doPedido };
 }

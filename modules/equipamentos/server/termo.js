@@ -142,7 +142,7 @@ export async function gerarPdf({ numero, emitidoEm, tipo, local, lider, pessoa, 
 
   titulo('DADOS DO COLABORADOR', 60);
   campos([['Nome completo', pessoa.nome], ['E-mail corporativo', pessoa.email], ['Cargo', pessoa.cargo], ['Admissão', ''],
-    ['Unidade / grupo', pessoa.unidade], ['ID', ''], ...(tipo === 'auditor' ? [['Líder responsável', lider], ['Função no termo', 'Auditor(a)']] : [])]);
+    ['Unidade / grupo', pessoa.unidade], ['ID', ''], ...(tipo === 'lider' ? [] : [['Líder responsável', lider]]), ...(tipo === 'auditor' ? [['Função no termo', 'Auditor(a)']] : [])]);
 
   // ---------------------------------------------------------------- equipamentos e periféricos
   const principais = itens.filter((e) => e.tipo !== 'Monitor');

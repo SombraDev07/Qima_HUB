@@ -324,13 +324,29 @@ export default {
     // ---- painel do líder (o que está comigo e com cada auditor) e termos de responsabilidade
     r.get('/painel', sol, ler(async (req) => vinc.painel(db, req.user.id)));
 
-    /** Passa equipamentos do próprio líder a um auditor (gera o termo no nome dele) ou os traz de volta. */
-    async function vincularMeus(t, req, so, auditorId) {
+    /**
+     * Passa equipamentos do próprio líder a um auditor ou a uma pessoa que já é responsável (gera o termo no nome
+     * dela) ou os traz de volta (sem auditor e sem nome).
+     */
+    async function vincularMeus(t, req, so, auditorId, nome = null) {
       if (!so.length) throw new RuleError('Selecione os equipamentos.');
       const alvo = await t.all(`SELECT id, patrimonio FROM equipamentos_itens WHERE solicitante_id = ? AND status = 'em_uso' AND id IN (${lista(so)}) FOR UPDATE`, req.user.id);
       if (!alvo.length) throw new RuleError('Nenhum equipamento em uso selecionado.');
       const alvoIds = alvo.map((x) => x.id);
       const patrimonios = alvo.map((x) => x.patrimonio).join(', ');
+      if (nome) {
+        const mesmos = (await vinc.auditoresDisponiveis(t, req.user.id)).filter((a) => a.nome.toLowerCase() === nome.toLowerCase());
+        if (mesmos.length === 1) return vincularMeus(t, req, so, mesmos[0].id);
+        // só quem já é responsável por algum equipamento deste líder
+        const ja = await t.get(`SELECT colaborador FROM equipamentos_itens WHERE solicitante_id = ? AND status IN ('em_uso','devolucao_pendente')
+          AND auditor_id IS NULL AND lower(btrim(colaborador)) = lower(?) LIMIT 1`, req.user.id, nome);
+        if (!ja) throw new RuleError('Essa pessoa não está entre os seus responsáveis.', 403);
+        await t.run(`UPDATE equipamentos_itens SET colaborador = ?, auditor_id = NULL, superior = ?, inicio = ?, updated_at = now() WHERE id IN (${lista(alvoIds)})`,
+          ja.colaborador, req.user.name, hoje());
+        await historico(t, alvoIds, 'Responsável substituído', `${req.user.name} → ${ja.colaborador}`, req.user);
+        const termo = await vinc.emitir(t, req.user.id, null, req.user, ja.colaborador);
+        return { alterados: alvo.length, patrimonios, termos: termo ? [termo] : [] };
+      }
       if (!auditorId) {
         await t.run(`UPDATE equipamentos_itens SET colaborador = ?, auditor_id = NULL, inicio = ?, updated_at = now() WHERE id IN (${lista(alvoIds)})`, req.user.name, hoje());
         await historico(t, alvoIds, 'Voltou para o líder', `Com ${req.user.name}`, req.user);
@@ -357,23 +373,26 @@ export default {
       return { solicitacao: s, ...(await vinc.doPedido(db, req.user.id, s.id)) };
     }));
 
-    // destinos: [{ id: equipamento, auditor_id: pessoa ou vazio (fica comigo) }]; um termo por auditor
+    // destinos: [{ id: equipamento, auditor_id | nome | nenhum (fica comigo) }]; um termo por pessoa
     r.post('/solicitacoes/:id/auditores', sol, h(async (req, t) => {
       const s = await minha(t, req, req.params.id, true);
       const destinos = (Array.isArray(req.body?.destinos) ? req.body.destinos : []).slice(0, 500);
       const doPedido = new Set((await t.all('SELECT id FROM equipamentos_itens WHERE solicitacao_id = ?', s.id)).map((x) => x.id));
       const grupos = new Map();
       for (const x of destinos) {
-        const id = Number(x?.id) || 0, auditorId = Number(x?.auditor_id) || 0;
+        const id = Number(x?.id) || 0, auditorId = Number(x?.auditor_id) || 0, nome = auditorId ? null : txt(x?.nome, 120);
         if (!doPedido.has(id)) throw new RuleError('Equipamento não encontrado nesta solicitação.', 404);
-        if (!grupos.has(auditorId)) grupos.set(auditorId, []);
-        grupos.get(auditorId).push(id);
+        const k = `${auditorId}:${(nome || '').toLowerCase()}`;
+        if (!grupos.has(k)) grupos.set(k, { auditorId, nome, so: [] });
+        grupos.get(k).so.push(id);
       }
       if (!grupos.size) throw new RuleError('Nada para anexar.');
+      // valida as pessoas antes de mover: um nome deixa de ser "responsável" quando o último item sai dele
+      const ordem = [...grupos.values()].sort((a, b) => Number(!a.nome) - Number(!b.nome));
       const termos = [];
       let alterados = 0;
-      for (const [auditorId, so] of grupos) {
-        const out = await vincularMeus(t, req, so, auditorId);
+      for (const g of ordem) {
+        const out = await vincularMeus(t, req, g.so, g.auditorId, g.nome);
         alterados += out.alterados;
         termos.push(...out.termos);
       }
@@ -385,16 +404,28 @@ export default {
     r.post('/pacote-termos', sol, h(async (req, t) => {
       const liderId = isCentral(req) && Number(req.body?.lider_id) ? Number(req.body.lider_id) : req.user.id;
       const solId = Number(req.body?.solicitacao_id) || null;
-      const out = await vinc.emitirTodos(t, liderId, req.user, solId);
+      const out = await vinc.emitirTodos(t, liderId, req.user, solId ? (e) => e.solicitacao_id === solId : undefined);
       if (!out.termos.length) throw new RuleError('Nenhum equipamento em uso com você ou com auditores para gerar termo.');
       req.alvo = out.termos.map((x) => x.numero).join(', ');
       return out;
     }));
 
-    // emite (ou reaproveita, se nada mudou) o termo do líder ou de um auditor dele
+    // aba Responsáveis: um termo para cada pessoa dona dos equipamentos selecionados
+    r.post('/responsaveis/termos', sol, h(async (req, t) => {
+      const so = ids(req.body?.ids, 2000);
+      if (!so.length) throw new RuleError('Selecione os responsáveis.');
+      await vinc.ligarAuditores(t, req.user.id, so);
+      const out = await vinc.emitirTodos(t, req.user.id, req.user, (e) => so.includes(e.id));
+      if (!out.termos.length) throw new RuleError('Nenhum equipamento em uso selecionado.');
+      req.alvo = out.termos.map((x) => x.numero).join(', ');
+      return out;
+    }));
+
+    // emite (ou reaproveita, se nada mudou) o termo do líder, de um auditor ou de outra pessoa com equipamento dele
     r.post('/termos', sol, h(async (req, t) => {
       const liderId = isCentral(req) && Number(req.body?.lider_id) ? Number(req.body.lider_id) : req.user.id;
-      const termo = await vinc.emitir(t, liderId, Number(req.body?.auditor_id) || null, req.user);
+      const auditorId = Number(req.body?.auditor_id) || null;
+      const termo = await vinc.emitir(t, liderId, auditorId, req.user, auditorId ? null : txt(req.body?.nome, 120));
       if (!termo) throw new RuleError('Não há equipamentos com essa pessoa para gerar o termo.');
       req.alvo = `${termo.numero} · ${termo.nome}`;
       return termo;
