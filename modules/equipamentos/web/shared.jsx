@@ -64,8 +64,8 @@ function Colaboradores({ id, lista }) {
 }
 
 /** Janela para informar o responsável (adicionar ou substituir usuário). */
-export function UsuarioModal({ titulo, aviso, ok, comPeriodo = true, projetos, colaboradores, onClose, onSalvar }) {
-  const [f, setF] = useState({ nome: '', projeto: '', superior: '', inicio: todayISO(), fim: '' });
+export function UsuarioModal({ titulo, aviso, ok, comPeriodo = true, projetos, colaboradores, lideres, onClose, onSalvar }) {
+  const [f, setF] = useState({ nome: '', projeto: '', superior: '', inicio: todayISO(), fim: '', lider_id: '' });
   const [run, busy] = useAction();
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const salvar = async () => { if (await run(() => onSalvar(f))) onClose(); };
@@ -80,7 +80,15 @@ export function UsuarioModal({ titulo, aviso, ok, comPeriodo = true, projetos, c
         <Colaboradores id="eq-colab-usuario" lista={colaboradores} />
         <Field label="Projeto">{projetos ? <ProjetoSelect projetos={projetos} value={f.projeto} onChange={set('projeto')} /> : <input value={f.projeto} onChange={set('projeto')} placeholder="Projeto" maxLength={80} />}</Field>
         <Field label="Superior"><input value={f.superior} onChange={set('superior')} placeholder="Gestor responsável" maxLength={80} /></Field>
-        {comPeriodo && <span />}
+        {lideres && (
+          <Field label="Líder responsável" hint="Em branco: mantém o atual ou identifica pelo nome na Hierarquia.">
+            <select value={f.lider_id} onChange={set('lider_id')}>
+              <option value="">Selecione…</option>
+              {lideres.map((l) => <option key={l.id} value={l.id}>{l.nome}</option>)}
+            </select>
+          </Field>
+        )}
+        {comPeriodo && !lideres && <span />}
         {comPeriodo && <Field label="Data de início"><input type="date" value={f.inicio} onChange={set('inicio')} /></Field>}
         {comPeriodo && <Field label="Data de fim"><input type="date" value={f.fim} min={f.inicio} onChange={set('fim')} /></Field>}
       </div>

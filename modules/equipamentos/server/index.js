@@ -6,6 +6,8 @@
 // Banco: Postgres (assíncrono). Dentro de uma transação (rotas com "h") use sempre o "t".
 import migrations from './migrations.js';
 import relatorio from './relatorio.js';
+import { gerarPdf } from './termo.js';
+import { criarVinculos } from './vinculos.js';
 import {
   RuleError, TIPOS, BASES, STATUS_EQ, STATUS_REQ, VALOR_MAX, isDate, hoje, domingoDaSemana, txt, txtLivre, dataOuNula, esc, codigoSolicitacao,
   ids, lerCpf, lerItens, necessidades, tipoValido, baseValida,
@@ -23,7 +25,7 @@ const SOLIC = `
 const solic = (s) => ({ ...s, itens: json(s.itens), status_label: STATUS_REQ[s.status] || s.status, precisa: 0 });
 const comNecessidade = (s) => { const x = solic(s); x.precisa = Object.values(necessidades(x.itens)).reduce((a, b) => a + b, 0); return x; };
 
-const EQ_COLS = 'id, tipo, modelo, patrimonio, serie, status, base, data_compra, valor, colaborador, projeto, superior, inicio, fim, obs, solicitacao_id, solicitante_id';
+const EQ_COLS = 'id, tipo, modelo, patrimonio, serie, hostname, so, mac, datto, headset, kit, auditor_id, status, base, data_compra, valor, colaborador, projeto, superior, inicio, fim, obs, solicitacao_id, solicitante_id';
 const eq = (e) => ({ ...e, valor: Number(e.valor) || 0, status_label: STATUS_EQ[e.status] || e.status });
 
 export default {
@@ -64,6 +66,7 @@ export default {
     const sol = requireRole('solicitante'); // a central também passa (cria os próprios pedidos)
     const cen = requireRole('central');
     const isCentral = (req) => ['central', 'ambos'].includes(req.moduleRole);
+    const vinc = criarVinculos({ auditoresDoLider });
 
     function erro(res, err) {
       if (err instanceof RuleError) return res.status(err.status).json({ error: err.message, ...err.extra });
@@ -158,6 +161,7 @@ export default {
         tipos: TIPOS, bases: BASES, status_eq: STATUS_EQ, status_req: STATUS_REQ,
         projetos: (await db.all('SELECT nome FROM hospedagens_projetos WHERE ativo ORDER BY id')).map((x) => x.nome),
         colaboradores: (await db.all(`SELECT DISTINCT nome FROM contratacao_banco WHERE NOT demitido${filtro} ORDER BY nome`)).map((x) => x.nome),
+        lideres: isCentral(req) ? await vinc.lideres(db) : undefined,
       };
     }));
 
@@ -228,7 +232,8 @@ export default {
       const afetados = await t.all(`UPDATE equipamentos_itens SET colaborador = ?, updated_at = now()
         WHERE solicitacao_id IN (${lista(rows.map((x) => x.id))}) AND status IN ('em_uso','devolucao_pendente') RETURNING id`, nome);
       await historico(t, afetados.map((x) => x.id), 'Responsável substituído', `Novo responsável: ${nome}`, req.user);
-      return { alteradas: rows.length };
+      const termos = await vinc.sincronizar(t, afetados.map((x) => x.id), req.user);
+      return { alteradas: rows.length, termos };
     }));
 
     r.post('/solicitacoes/devolver', sol, h(async (req, t) => {
@@ -279,7 +284,8 @@ export default {
       await t.run(`UPDATE equipamentos_itens SET colaborador = ?, projeto = COALESCE(?, projeto), superior = COALESCE(?, superior), inicio = ?, fim = ?, updated_at = now()
         WHERE id IN (${lista(alvo.map((x) => x.id))})`, d.nome, d.projeto, d.superior, d.inicio, d.fim);
       await historico(t, alvo.map((x) => x.id), 'Responsável substituído', `Novo responsável: ${d.nome}`, req.user);
-      return { alterados: alvo.length };
+      const termos = await vinc.sincronizar(t, alvo.map((x) => x.id), req.user);
+      return { alterados: alvo.length, termos };
     }));
 
     r.post('/responsaveis/devolver', sol, h(async (req, t) => {
@@ -314,10 +320,59 @@ export default {
       return { criadas: grupos.size };
     }));
 
+    // ---- painel do líder (o que está comigo e com cada auditor) e termos de responsabilidade
+    r.get('/painel', sol, ler(async (req) => vinc.painel(db, req.user.id)));
+
+    // passa equipamentos a um auditor (gera o termo no nome dele) ou traz de volta (auditor_id vazio)
+    r.post('/painel/vincular', sol, h(async (req, t) => {
+      const so = ids(req.body?.ids);
+      if (!so.length) throw new RuleError('Selecione os equipamentos.');
+      const alvo = await t.all(`SELECT id, patrimonio FROM equipamentos_itens WHERE solicitante_id = ? AND status = 'em_uso' AND id IN (${lista(so)}) FOR UPDATE`, req.user.id);
+      if (!alvo.length) throw new RuleError('Nenhum equipamento em uso selecionado.');
+      const alvoIds = alvo.map((x) => x.id);
+      const auditorId = Number(req.body?.auditor_id) || 0;
+      req.alvo = alvo.map((x) => x.patrimonio).join(', ');
+      if (!auditorId) {
+        await t.run(`UPDATE equipamentos_itens SET colaborador = ?, auditor_id = NULL, inicio = ?, updated_at = now() WHERE id IN (${lista(alvoIds)})`, req.user.name, hoje());
+        await historico(t, alvoIds, 'Voltou para o líder', `Com ${req.user.name}`, req.user);
+        return { alterados: alvo.length, termos: [] };
+      }
+      const auditor = (await vinc.auditoresDisponiveis(t, req.user.id)).find((a) => a.id === auditorId);
+      if (!auditor) throw new RuleError('Esse auditor não está disponível para você.', 403);
+      await t.run(`UPDATE equipamentos_itens SET colaborador = ?, auditor_id = ?, superior = ?, inicio = ?, updated_at = now() WHERE id IN (${lista(alvoIds)})`,
+        auditor.nome, auditor.id, req.user.name, hoje());
+      await historico(t, alvoIds, 'Passado a auditor', `${req.user.name} → ${auditor.nome}`, req.user);
+      const termo = await vinc.emitir(t, req.user.id, auditor.id, req.user);
+      return { alterados: alvo.length, termos: termo ? [termo] : [] };
+    }));
+
+    // emite (ou reaproveita, se nada mudou) o termo do líder ou de um auditor dele
+    r.post('/termos', sol, h(async (req, t) => {
+      const liderId = isCentral(req) && Number(req.body?.lider_id) ? Number(req.body.lider_id) : req.user.id;
+      const termo = await vinc.emitir(t, liderId, Number(req.body?.auditor_id) || null, req.user);
+      if (!termo) throw new RuleError('Não há equipamentos com essa pessoa para gerar o termo.');
+      req.alvo = `${termo.numero} · ${termo.nome}`;
+      return termo;
+    }));
+
+    r.get('/termos/:id/pdf', sol, ler(async (req, res) => {
+      const x = await db.get('SELECT numero, lider_id, nome, dados, created_at FROM equipamentos_termos WHERE id = ?', Number(req.params.id) || 0);
+      if (!x || (!isCentral(req) && x.lider_id !== req.user.id)) throw new RuleError('Termo não encontrado', 404);
+      const pdf = await gerarPdf({ numero: x.numero, emitidoEm: x.created_at, ...json(x.dados) });
+      const arquivo = `Termo-${x.numero}-${x.nome}`.normalize('NFD').replace(/[^\w-]+/g, '-');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `inline; filename="${arquivo}.pdf"`);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.send(Buffer.from(pdf));
+    }));
+
     // ============================================================ ADMINISTRATIVO (central)
-    r.get('/central/equipamentos', cen, ler(async () => (await db.all(`SELECT e.id, e.tipo, e.modelo, e.patrimonio, e.serie, e.status, e.base, e.data_compra, e.valor,
+    r.get('/central/lider/:id', cen, ler(async (req) => vinc.painel(db, Number(req.params.id) || 0)));
+
+    r.get('/central/equipamentos', cen, ler(async () => (await db.all(`SELECT e.id, e.tipo, e.modelo, e.patrimonio, e.serie, e.hostname, e.so, e.mac, e.datto, e.headset, e.kit, e.auditor_id, u.name AS lider, e.status, e.base, e.data_compra, e.valor,
       e.colaborador, e.projeto, e.superior, e.inicio, e.fim, e.obs, e.solicitacao_id, e.solicitante_id, s.codigo AS solicitacao
-      FROM equipamentos_itens e LEFT JOIN equipamentos_solicitacoes s ON s.id = e.solicitacao_id ORDER BY e.id DESC LIMIT 5000`)).map(eq)));
+      FROM equipamentos_itens e LEFT JOIN equipamentos_solicitacoes s ON s.id = e.solicitacao_id
+      LEFT JOIN users u ON u.id = e.solicitante_id ORDER BY e.id DESC LIMIT 5000`)).map(eq)));
 
     function lerEquipamento(b) {
       const modelo = txt(b.modelo, 120), patrimonio = txt(b.patrimonio, 60);
@@ -329,15 +384,19 @@ export default {
       const valor = v ? Number(v.includes(',') ? v.replace(/\./g, '').replace(',', '.') : v) : 0;
       if (!Number.isFinite(valor) || valor < 0 || valor > VALOR_MAX) throw new RuleError('Valor inválido.');
       if (b.data_compra && !isDate(b.data_compra)) throw new RuleError('Data de compra inválida.');
-      return { tipo: b.tipo, base: b.base, modelo, patrimonio, serie: txt(b.serie, 80), data_compra: dataOuNula(b.data_compra), valor, obs: txtLivre(b.obs, 500) };
+      const nb = (v) => (b.tipo === 'Notebook' ? txt(v, 80) : null); // dados e periféricos só existem no notebook
+      return { tipo: b.tipo, base: b.base, modelo, patrimonio, serie: txt(b.serie, 80), data_compra: dataOuNula(b.data_compra), valor, obs: txtLivre(b.obs, 500),
+        hostname: nb(b.hostname), so: nb(b.so), mac: nb(b.mac), datto: nb(b.datto), headset: nb(b.headset), kit: nb(b.kit) };
     }
+    const doNotebook = (d) => [d.hostname, d.so, d.mac, d.datto, d.headset, d.kit];
     const patrimonioEmUso = async (t, patrimonio, exceto = 0) => !!(await t.get('SELECT 1 AS x FROM equipamentos_itens WHERE lower(patrimonio) = lower(?) AND id <> ?', patrimonio, exceto));
 
     r.post('/central/equipamentos', cen, h(async (req, t) => {
       const d = lerEquipamento(req.body || {});
       if (await patrimonioEmUso(t, d.patrimonio)) throw new RuleError('Patrimônio já cadastrado.', 409);
-      const x = await t.get(`INSERT INTO equipamentos_itens (tipo, modelo, patrimonio, serie, base, data_compra, valor, obs) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-        d.tipo, d.modelo, d.patrimonio, d.serie, d.base, d.data_compra, d.valor, d.obs);
+      const x = await t.get(`INSERT INTO equipamentos_itens (tipo, modelo, patrimonio, serie, base, data_compra, valor, obs, hostname, so, mac, datto, headset, kit)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        d.tipo, d.modelo, d.patrimonio, d.serie, d.base, d.data_compra, d.valor, d.obs, ...doNotebook(d));
       await historico(t, [x.id], 'Cadastrado', `Em estoque · ${d.base}`, req.user);
       return { id: x.id };
     }));
@@ -349,13 +408,26 @@ export default {
       const d = lerEquipamento(req.body || {});
       if (d.tipo !== atual.tipo && atual.status !== 'estoque') throw new RuleError('O tipo só pode mudar com o equipamento em estoque.');
       if (await patrimonioEmUso(t, d.patrimonio, id)) throw new RuleError('Patrimônio já cadastrado.', 409);
-      await t.run(`UPDATE equipamentos_itens SET tipo = ?, modelo = ?, patrimonio = ?, serie = ?, base = ?, data_compra = ?, valor = ?, obs = ?, updated_at = now() WHERE id = ?`,
-        d.tipo, d.modelo, d.patrimonio, d.serie, d.base, d.data_compra, d.valor, d.obs, id);
+      await t.run(`UPDATE equipamentos_itens SET tipo = ?, modelo = ?, patrimonio = ?, serie = ?, base = ?, data_compra = ?, valor = ?, obs = ?,
+        hostname = ?, so = ?, mac = ?, datto = ?, headset = ?, kit = ?, updated_at = now() WHERE id = ?`,
+        d.tipo, d.modelo, d.patrimonio, d.serie, d.base, d.data_compra, d.valor, d.obs, ...doNotebook(d), id);
       await historico(t, [id], 'Dados alterados', null, req.user);
     }));
 
     r.get('/central/equipamentos/:id/historico', cen, ler(async (req) => db.all(
       'SELECT id, acao, detalhe, usuario_nome, created_at FROM equipamentos_historico WHERE equipamento_id = ? ORDER BY id DESC LIMIT 300', Number(req.params.id) || 0)));
+
+    /** Passa a responsabilidade a outro líder: o equipamento sai do pedido (e do painel) do líder anterior. */
+    async function trocarLider(t, so, liderId, user) {
+      const lider = await t.get('SELECT id, name FROM users WHERE id = ? AND active', liderId);
+      if (!lider) throw new RuleError('Líder não encontrado.');
+      const muda = await t.all(`SELECT id, solicitacao_id FROM equipamentos_itens WHERE id IN (${lista(so)}) AND solicitante_id IS DISTINCT FROM ?`, lider.id);
+      if (!muda.length) return;
+      const mudaIds = muda.map((x) => x.id);
+      await t.run(`UPDATE equipamentos_itens SET solicitante_id = ?, solicitacao_id = NULL, auditor_id = NULL, updated_at = now() WHERE id IN (${lista(mudaIds)})`, lider.id);
+      await fecharDevolvidas(t, muda.map((x) => x.solicitacao_id).filter(Boolean));
+      await historico(t, mudaIds, 'Líder responsável definido', lider.name, user);
+    }
 
     // adicionar (só quem está em estoque) ou substituir (quem já tem usuário) o responsável
     r.post('/central/equipamentos/usuario', cen, h(async (req, t) => {
@@ -365,10 +437,14 @@ export default {
       const substituir = !!req.body?.substituir;
       const alvo = await t.all(`SELECT id FROM equipamentos_itens WHERE id IN (${lista(so)}) AND ${substituir ? "status IN ('em_uso','devolucao_pendente')" : "status = 'estoque'"} FOR UPDATE`);
       if (!alvo.length) throw new RuleError(substituir ? 'Nenhum dos equipamentos tem usuário para substituir.' : 'Selecione equipamentos em estoque (sem usuário).');
+      const alvoIds = alvo.map((x) => x.id);
       await t.run(`UPDATE equipamentos_itens SET colaborador = ?, projeto = ?, superior = ?, inicio = ?, fim = ?, status = 'em_uso', updated_at = now()
-        WHERE id IN (${lista(alvo.map((x) => x.id))})`, d.nome, d.projeto, d.superior, d.inicio, d.fim);
-      await historico(t, alvo.map((x) => x.id), substituir ? 'Usuário substituído' : 'Usuário adicionado', `Responsável: ${d.nome}${d.projeto ? ` · ${d.projeto}` : ''}`, req.user);
-      return { alterados: alvo.length, ignorados: so.length - alvo.length };
+        WHERE id IN (${lista(alvoIds)})`, d.nome, d.projeto, d.superior, d.inicio, d.fim);
+      await historico(t, alvoIds, substituir ? 'Usuário substituído' : 'Usuário adicionado', `Responsável: ${d.nome}${d.projeto ? ` · ${d.projeto}` : ''}`, req.user);
+      const liderId = Number(req.body?.lider_id) || 0;
+      if (liderId) await trocarLider(t, alvoIds, liderId, req.user);
+      const termos = await vinc.sincronizar(t, alvoIds, req.user);
+      return { alterados: alvo.length, ignorados: so.length - alvo.length, termos };
     }));
 
     // confirma a devolução: o equipamento volta para o estoque e o histórico fica
@@ -379,7 +455,7 @@ export default {
       await historico(t, alvo.map((x) => x.id), 'Devolução confirmada', 'Voltou para o estoque', user);
       const patrimonios = alvo.map((x) => x.patrimonio).join(', ');
       await t.run(`UPDATE equipamentos_itens SET status = 'estoque', colaborador = NULL, projeto = NULL, superior = NULL, inicio = NULL, fim = NULL,
-        solicitacao_id = NULL, solicitante_id = NULL, updated_at = now() WHERE id IN (${lista(alvo.map((x) => x.id))})`);
+        auditor_id = NULL, solicitacao_id = NULL, solicitante_id = NULL, updated_at = now() WHERE id IN (${lista(alvo.map((x) => x.id))})`);
       await fecharDevolvidas(t, sols);
       return { devolvidos: alvo.length, patrimonios };
     }
@@ -399,7 +475,7 @@ export default {
       const sols = [...new Set(alvo.map((x) => x.solicitacao_id).filter(Boolean))];
       await historico(t, alvo.map((x) => x.id), 'Baixa', alvo.some((x) => x.colaborador) ? 'Estava com usuário; vínculo encerrado' : null, req.user);
       await t.run(`UPDATE equipamentos_itens SET status = 'baixado', colaborador = NULL, projeto = NULL, superior = NULL, inicio = NULL, fim = NULL,
-        solicitacao_id = NULL, solicitante_id = NULL, updated_at = now() WHERE id IN (${lista(alvo.map((x) => x.id))})`);
+        auditor_id = NULL, solicitacao_id = NULL, solicitante_id = NULL, updated_at = now() WHERE id IN (${lista(alvo.map((x) => x.id))})`);
       await reavaliar(t, sols);
       await fecharDevolvidas(t, sols);
       return { baixados: alvo.length };
@@ -477,9 +553,10 @@ export default {
         WHERE solicitacao_id = ? AND status = 'reservado' RETURNING id`, s.colaborador, s.projeto, hoje(), s.devolucao, s.id);
       await t.run("UPDATE equipamentos_solicitacoes SET status = 'em_uso', updated_at = now() WHERE id = ?", s.id);
       await historico(t, enviados.map((x) => x.id), 'Enviado ao colaborador', `${s.codigo}${s.colaborador ? ` · ${s.colaborador}` : ''}`, req.user);
+      const termos = await vinc.sincronizar(t, enviados.map((x) => x.id), req.user);
       await notify(s.solicitante_email, `QIMA Equipamentos · ${s.codigo} enviada`,
         mail(`<p>Os equipamentos da solicitação <b>${esc(s.codigo)}</b> foram enviados${s.colaborador ? ` para <b>${esc(s.colaborador)}</b>` : ''}.</p>`), t);
-      return { enviados: enviados.length };
+      return { enviados: enviados.length, termos };
     }));
 
     // confirma a devolução de todos os equipamentos de uma solicitação

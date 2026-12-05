@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Route, Routes } from 'react-router-dom';
-import { Plus, UserPlus, ArrowLeftRight, History, Pencil, ArrowDownToLine, Trash2, X, Send, Undo2 } from 'lucide-react';
+import { Plus, UserPlus, FileText, ArrowLeftRight, History, Pencil, ArrowDownToLine, Trash2, X, Send, Undo2 } from 'lucide-react';
 import { Button, Card, Empty, Field, FiltroSelect, Modal, PageHeader, fmtDate, fmtDateTime, money, norm, useAction, useConfirm } from '@hub';
+import PainelLider from './Painel.jsx';
 import { Barra, DadosSolicitacao, Kpi, PedidoModal, Status, UsuarioModal, dash, qtdTipo, useSelecao } from './shared.jsx';
 
 const POR_PAGINA = 200;
@@ -12,11 +13,31 @@ function useCfg(api) {
   return cfg;
 }
 
+// [campo, rótulo, modelo sugerido] — os mesmos modelos citados no termo em Word
+const PERIFERICOS = [['headset', 'Headset', 'Logitech H111, Logitech H161 ou Yealink'], ['kit', 'Kit teclado e mouse sem fio', 'Dell, Lenovo ou Logitech']];
+
+// informar o líder lista na hora tudo o que está com ele e com os auditores dele, com os termos
+function TermosModal({ api, lideres, onClose }) {
+  const [lider, setLider] = useState('');
+  return (
+    <Modal title="Termos de responsabilidade" onClose={onClose} wide footer={<Button variant="outline" onClick={onClose}>Fechar</Button>}>
+      <Field label="Líder">
+        <select value={lider} onChange={(e) => setLider(e.target.value)} autoFocus>
+          <option value="">{lideres.length ? 'Selecione o líder…' : 'Nenhum líder cadastrado (Administração › Hierarquia)'}</option>
+          {lideres.map((l) => <option key={l.id} value={l.id}>{l.nome}</option>)}
+        </select>
+      </Field>
+      {lider && <PainelLider api={api} liderId={Number(lider)} />}
+    </Modal>
+  );
+}
+
 // ------------------------------------------------------------------ cadastro / edição de equipamento
 function EquipamentoModal({ cfg, inicial, onClose, onSalvar }) {
   const [f, setF] = useState(() => ({
     tipo: inicial?.tipo || cfg.tipos[0], base: inicial?.base || cfg.bases[0], modelo: inicial?.modelo || '', patrimonio: inicial?.patrimonio || '',
     serie: inicial?.serie || '', data_compra: inicial?.data_compra || '', valor: inicial?.valor ? String(inicial.valor) : '', obs: inicial?.obs || '',
+    hostname: inicial?.hostname || '', so: inicial?.so || '', mac: inicial?.mac || '', datto: inicial?.datto || '', headset: inicial?.headset || '', kit: inicial?.kit || '',
   }));
   const [run, busy] = useAction();
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -34,6 +55,24 @@ function EquipamentoModal({ cfg, inicial, onClose, onSalvar }) {
         <Field label="Valor (R$)"><input inputMode="decimal" value={f.valor} onChange={set('valor')} placeholder="0,00" /></Field>
         {!inicial && <Field label="Status inicial"><input value="Em estoque" disabled /></Field>}
       </div>
+      {f.tipo === 'Notebook' && (
+        <>
+          <div className="eq-label">Dados para o termo (opcionais)</div>
+          <div className="eq-grid2">
+            <Field label="Hostname"><input value={f.hostname} onChange={set('hostname')} maxLength={80} /></Field>
+            <Field label="Sistema operacional"><input value={f.so} onChange={set('so')} placeholder="Ex.: Windows 11 Pro" maxLength={80} /></Field>
+            <Field label="Endereço MAC"><input value={f.mac} onChange={set('mac')} maxLength={80} /></Field>
+            <Field label="Status no Datto"><input value={f.datto} onChange={set('datto')} maxLength={80} /></Field>
+          </div>
+          <div className="eq-label">Periféricos entregues com o notebook</div>
+          {PERIFERICOS.map(([k, rotulo, modelo]) => (
+            <div key={k} className="eq-perif">
+              <label><input type="checkbox" checked={!!f[k]} onChange={(e) => setF((x) => ({ ...x, [k]: e.target.checked ? modelo : '' }))} /> {rotulo}</label>
+              {!!f[k] && <input value={f[k]} onChange={set(k)} aria-label={`Modelo: ${rotulo}`} maxLength={80} />}
+            </div>
+          ))}
+        </>
+      )}
       <Field label="Observação"><textarea rows={2} value={f.obs || ''} onChange={set('obs')} placeholder="Ex.: configuração, acessórios" maxLength={500} /></Field>
     </Modal>
   );
@@ -99,7 +138,10 @@ function Equipamentos({ api }) {
   return (
     <>
       <PageHeader title="Gestão de equipamentos" subtitle="Parque completo: estoque, reservas, equipamentos em uso e devoluções." back="/"
-        actions={<Button onClick={() => setModal({ k: 'novo' })} disabled={!cfg}><Plus size={16} /> Adicionar equipamento</Button>} />
+        actions={<>
+          <Button variant="outline" onClick={() => setModal({ k: 'termos' })} disabled={!cfg}><FileText size={16} /> Termos</Button>
+          <Button onClick={() => setModal({ k: 'novo' })} disabled={!cfg}><Plus size={16} /> Adicionar equipamento</Button>
+        </>} />
       <div className="eq-kpis">
         <Kpi rotulo="Total" valor={all.length} />
         {['estoque', 'reservado', 'em_uso', 'devolucao_pendente'].map((s) => <Kpi key={s} rotulo={cfg?.status_eq[s] || s} valor={cnt(s)} ativo={status === s} onClick={() => setStatus(status === s ? '' : s)} />)}
@@ -120,7 +162,7 @@ function Equipamentos({ api }) {
             <table className="table eq-table" style={{ minWidth: 1250 }}>
               <thead><tr><th><input type="checkbox" checked={todos} onChange={(e) => marcarTodos(vis.map((x) => x.id), e.target.checked)} aria-label="Selecionar todos" /></th>
                 <th>Ações</th><th>Tipo</th><th>Modelo</th><th>Patrimônio</th><th>Nº série / IMEI</th><th>Status</th><th>Base</th><th>Compra</th><th className="num">Valor</th>
-                <th>Colaborador</th><th>Projeto</th><th>Superior</th><th>Observação</th></tr></thead>
+                <th>Líder</th><th>Colaborador</th><th>Projeto</th><th>Superior</th><th>Observação</th></tr></thead>
               <tbody>
                 {mostrados.map((e) => (
                   <tr key={e.id} className={sel.has(e.id) ? 'eq-sel' : ''}>
@@ -134,10 +176,10 @@ function Equipamentos({ api }) {
                       {e.status !== 'baixado' && <button className="eq-ico" title="Dar baixa" aria-label="Dar baixa" onClick={() => baixa([e.id])}><ArrowDownToLine size={15} /></button>}
                       <button className="eq-ico eq-ico-perigo" title="Excluir" aria-label="Excluir" onClick={() => excluir([e.id])}><Trash2 size={15} /></button>
                     </td>
-                    <td>{e.tipo}</td><td>{e.modelo}</td><td className="cell-strong">{e.patrimonio}</td><td>{dash(e.serie)}</td>
+                    <td>{e.tipo}</td><td>{e.modelo}{(e.headset || e.kit) && <div className="small muted">+ {[e.headset && 'headset', e.kit && 'teclado e mouse'].filter(Boolean).join(', ')}</div>}</td><td className="cell-strong">{e.patrimonio}</td><td>{dash(e.serie)}</td>
                     <td><Status s={e.status} label={e.status_label} /></td><td>{e.base}</td><td>{fmtDate(e.data_compra)}</td>
                     <td className="num">{e.valor ? money(e.valor) : '-'}</td>
-                    <td>{dash(e.colaborador)}</td><td>{dash(e.projeto)}</td><td>{dash(e.superior)}</td><td className="small eq-obs">{dash(e.obs)}</td>
+                    <td>{dash(e.lider)}</td><td>{dash(e.colaborador)}</td><td>{dash(e.projeto)}</td><td>{dash(e.superior)}</td><td className="small eq-obs">{dash(e.obs)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -149,8 +191,9 @@ function Equipamentos({ api }) {
       {modal?.k === 'novo' && <EquipamentoModal cfg={cfg} onClose={() => setModal(null)} onSalvar={async (f) => { const r = await api.post('/central/equipamentos', f); load(); return r; }} />}
       {modal?.k === 'editar' && <EquipamentoModal cfg={cfg} inicial={modal.e} onClose={() => setModal(null)} onSalvar={async (f) => { const r = await api.put(`/central/equipamentos/${modal.e.id}`, f); load(); return r; }} />}
       {modal?.k === 'historico' && <HistoricoModal api={api} e={modal.e} onClose={() => setModal(null)} />}
+      {modal?.k === 'termos' && <TermosModal api={api} lideres={cfg.lideres || []} onClose={() => setModal(null)} />}
       {modal?.k === 'usuario' && (
-        <UsuarioModal projetos={cfg?.projetos} colaboradores={cfg?.colaboradores} titulo={modal.substituir ? 'Substituir usuário' : 'Adicionar usuário'} ok={modal.substituir ? 'Substituir' : 'Adicionar'}
+        <UsuarioModal projetos={cfg?.projetos} colaboradores={cfg?.colaboradores} lideres={cfg?.lideres} titulo={modal.substituir ? 'Substituir usuário' : 'Adicionar usuário'} ok={modal.substituir ? 'Substituir' : 'Adicionar'}
           aviso={modal.ids.length > 1 ? `${modal.ids.length} equipamentos selecionados. ${modal.substituir ? '' : 'Os que não estão em estoque são ignorados.'}` : null}
           onClose={() => setModal(null)}
           onSalvar={async (f) => { const r = await api.post('/central/equipamentos/usuario', { ...f, ids: modal.ids, substituir: modal.substituir }); limpar(); load(); return r; }} />

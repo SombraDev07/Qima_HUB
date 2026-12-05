@@ -3,7 +3,7 @@
   "title": "Equipamentos",
   "description": "Pedido, reserva, entrega e devolução de notebooks, celulares, monitores e chips",
   "icon": "tablet",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "order": 2,
   "defaultStatus": "em_breve",
   "labels": { "solicitante": "Operação", "central": "Administrativo" }

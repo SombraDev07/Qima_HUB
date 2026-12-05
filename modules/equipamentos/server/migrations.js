@@ -103,4 +103,35 @@ export default [
       `);
     },
   },
+  {
+    // Termo de responsabilidade: vínculo líder (solicitante_id) → auditor (pessoa do banco da Contratação),
+    // dados do notebook que saem no termo, periféricos entregues com ele e os termos já gerados.
+    version: 3,
+    async up(db) {
+      await db.exec(`
+        ALTER TABLE equipamentos_itens ADD COLUMN auditor_id INTEGER; -- contratacao_banco.id
+        ALTER TABLE equipamentos_itens ADD COLUMN hostname TEXT;
+        ALTER TABLE equipamentos_itens ADD COLUMN so TEXT;
+        ALTER TABLE equipamentos_itens ADD COLUMN mac TEXT;
+        ALTER TABLE equipamentos_itens ADD COLUMN datto TEXT;
+        ALTER TABLE equipamentos_itens ADD COLUMN headset TEXT;  -- preenchido = entregue (modelo)
+        ALTER TABLE equipamentos_itens ADD COLUMN kit TEXT;      -- kit teclado e mouse, idem
+
+        CREATE TABLE equipamentos_termos (
+          id              SERIAL PRIMARY KEY,
+          numero          TEXT UNIQUE,
+          lider_id        INTEGER NOT NULL,   -- users.id
+          auditor_id      INTEGER,            -- nulo = termo do próprio líder
+          nome            TEXT NOT NULL,      -- quem assina
+          dados           JSONB NOT NULL,     -- retrato da pessoa e dos equipamentos na emissão
+          chave           TEXT NOT NULL,      -- o mesmo retrato em texto, para não emitir termo repetido
+          criado_por      INTEGER,
+          criado_por_nome TEXT,
+          created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE INDEX equipamentos_termos_dono ON equipamentos_termos (lider_id, auditor_id, id);
+        ALTER TABLE equipamentos_termos ENABLE ROW LEVEL SECURITY;
+      `);
+    },
+  },
 ];
