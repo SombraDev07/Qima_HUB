@@ -62,6 +62,12 @@ export default {
     const VIEW = `SELECT s.*, b.nome, b.cpf, b.email, b.telefone, a.nome AS auditor_nome
       FROM adiantamento_solicitacoes s JOIN contratacao_banco b ON b.id = s.banco_id LEFT JOIN contratacao_banco a ON a.id = s.auditor_id`;
     const comTotal = (s) => ({ ...s, total: totalDe(s) });
+    /** CPF, e-mail e telefone saem na resposta só para o RH (central/ambos); no servidor continuam disponíveis. */
+    const paraResposta = (s, req) => {
+      if (['central', 'ambos'].includes(req.moduleRole)) return comTotal(s);
+      const { cpf, email, telefone, ...resto } = s;
+      return comTotal(resto);
+    };
 
     /** Garante que toda pessoa recém-anexada numa vaga (sem NENHUM adiantamento ainda) ganhe a 1ª solicitação (RH). */
     async function sincronizar(t) {
@@ -114,7 +120,7 @@ export default {
     }
 
     // ============================================================ leitura e edição (usadas pelos dois papéis)
-    r.get('/auditores', ler(async (req) => {
+    r.get('/auditores', sol, ler(async (req) => {
       const visiveis = await idsVisiveis(req);
       const filtro = visiveis === null ? '' : ` AND id IN (${ids(visiveis)})`;
       return db.all(`SELECT id, nome, email FROM contratacao_banco WHERE funcao = 'Auditor' AND demitido = FALSE${filtro} ORDER BY nome`);
@@ -122,10 +128,10 @@ export default {
 
     /** Pessoas que já passaram pela 1ª solicitação (aprovada pelo RH) — só essas aceitam a 2ª em diante.
      * Para o líder, só as da sua hierarquia (ver idsVisiveis). */
-    r.get('/pessoas', ler(async (req) => {
+    r.get('/pessoas', sol, ler(async (req) => {
       const visiveis = await idsVisiveis(req);
       const filtro = visiveis === null ? '' : ` AND b.id IN (${ids(visiveis)})`;
-      return db.all(`SELECT DISTINCT b.id, b.nome, b.cpf FROM contratacao_banco b
+      return db.all(`SELECT DISTINCT b.id, b.nome FROM contratacao_banco b
         JOIN adiantamento_solicitacoes s ON s.banco_id = b.id
         WHERE b.demitido = FALSE AND s.status = 'aprovado'${filtro} ORDER BY b.nome`);
     }));
@@ -141,7 +147,7 @@ export default {
     }
 
     // ============================================================ SOLICITANTE (líder) — 2ª solicitação em diante
-    r.get('/meus', sol, ler(async (req) => (await db.all(`${VIEW} WHERE s.criado_por = ? ORDER BY s.id DESC`, req.user.id)).map(comTotal)));
+    r.get('/meus', sol, ler(async (req) => (await db.all(`${VIEW} WHERE s.criado_por = ? ORDER BY s.id DESC`, req.user.id)).map((s) => paraResposta(s, req))));
 
     /** Período que a próxima solicitação dessa pessoa vai ter (só para mostrar na tela antes de criar). */
     r.get('/proximo/:bancoId', sol, ler(async (req) => {
@@ -181,7 +187,7 @@ export default {
       pessoa.id, auditor.id, req.user.id, req.user.name, inicio, fim, dias, cfg.valor_diaria, auxilio, cfg.lavanderia, cfg.telefonia, cfg.vale_alimentacao);
       await t.run('UPDATE adiantamento_solicitacoes SET codigo = ? WHERE id = ?', codigo(id), id);
       await log(t, id, req.user, 'Solicitação criada pelo líder', `auditor: ${auditor.nome}`);
-      return comTotal(await getSolic(t, id));
+      return paraResposta(await getSolic(t, id), req);
     }));
 
     // ============================================================ CENTRAL (RH)
@@ -247,7 +253,7 @@ export default {
     r.get('/:id', ler(async (req) => {
       const s = await getSolic(db, req.params.id);
       if (!podeMexer(s, req) && !['central', 'ambos'].includes(req.moduleRole)) throw new RuleError('Solicitação não encontrada.', 404);
-      return comTotal(s);
+      return paraResposta(s, req);
     }));
 
     r.patch('/:id', h(async (req, t) => {
@@ -272,7 +278,7 @@ export default {
         await t.run(`UPDATE adiantamento_solicitacoes SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = now() WHERE id = ?`, ...keys.map((k) => c[k]), s.id);
         await log(t, s.id, req.user, 'Valores alterados', keys.map((k) => `${k}: ${c[k]}`).join(' · '));
       }
-      return comTotal(await getSolic(t, s.id));
+      return paraResposta(await getSolic(t, s.id), req);
     }));
 
     r.post('/:id/aprovar', h(async (req, t) => {
@@ -284,7 +290,7 @@ export default {
       await log(t, s.id, req.user, 'Aprovada', brMoney(totalDe(s)));
       if (s.email) await notify(s.email, `QIMA Adiantamento · ${s.codigo} aprovado`,
         `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:15px">Seu adiantamento <b>${s.codigo}</b> (${brDate(s.inicio)} a ${brDate(s.fim)}) foi aprovado: <b>${brMoney(totalDe(s))}</b>.</div>`, t);
-      return comTotal(await getSolic(t, s.id));
+      return paraResposta(await getSolic(t, s.id), req);
     }));
 
     r.post('/:id/desconsiderar', h(async (req, t) => {
@@ -295,7 +301,7 @@ export default {
       await t.run("UPDATE adiantamento_solicitacoes SET status = 'nao_aprovado', motivo_recusa = ?, aprovado_por = ?, aprovado_em = now(), updated_at = now() WHERE id = ?",
         motivo, req.user.id, s.id);
       await log(t, s.id, req.user, 'Desconsiderada', motivo || '');
-      return comTotal(await getSolic(t, s.id));
+      return paraResposta(await getSolic(t, s.id), req);
     }));
   },
 };
