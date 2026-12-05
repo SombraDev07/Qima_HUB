@@ -7,6 +7,8 @@ import { apagarArquivo, gravarJson, guardarArquivo, lerJson } from './armazem';
 
 export type ItemFila = {
   id: string; veiculoId: number; angulo: string; rotulo: string; arquivo: string; qs: string; criado: number; erro?: string;
+  /** Caminho da API que recebe o upload; ausente nos itens antigos = foto de ativação do carro. */
+  destino?: string;
 };
 const NOME = 'fila-fotos';
 const MAX_MS = 3 * 86400_000;
@@ -41,7 +43,7 @@ export async function processarFila(): Promise<{ enviadas: number; restantes: nu
       if (Date.now() - x.criado > MAX_MS) { descartar(x.id); continue; }
       if (x.erro) continue;
       try {
-        await enviarArquivo(`/api/m/frotas/veiculos/${x.veiculoId}/fotos?${x.qs}`, x.arquivo, 'image/jpeg');
+        await enviarArquivo(`${x.destino || `/api/m/frotas/veiculos/${x.veiculoId}/fotos`}?${x.qs}`, x.arquivo, 'image/jpeg');
         apagarArquivo(x.arquivo);
         itens = itens.filter((i) => i.id !== x.id); enviadas++; avisar();
       } catch (e) {

@@ -92,6 +92,21 @@ function makeContext(key) {
     /** Contas ativas com o perfil no módulo (ex.: e-mails da central para avisos). */
     usuariosComPerfil: (perfil, t = pg) => t.all(`SELECT u.id, u.name, u.email FROM users u JOIN user_modules um ON um.user_id = u.id
       WHERE um.module_key = ? AND u.active AND um.role IN (?, 'ambos') ORDER BY u.name`, key, perfil),
+    /**
+     * Hierarquia organizacional (Administração › Hierarquia): ids de contratacao_banco vinculados ao líder
+     * logado (direto, via hierarquia_auditores). Uma pessoa pode ser líder sob mais de um supervisor/distrito,
+     * então somamos os auditores de TODOS os vínculos de líder dela. Devolve null quando a pessoa não tem
+     * NENHUM vínculo de líder cadastrado ainda — nesse caso o módulo deve tratar como "sem restrição" (ver todo
+     * mundo), para não quebrar o uso normal enquanto a hierarquia não foi toda cadastrada. Devolve [] (lista
+     * vazia) só quando ela é líder em algum lugar, mas nenhum auditor está vinculado a ela ainda.
+     */
+    async auditoresDoLider(userId, t = pg) {
+      const lideres = await t.all('SELECT id FROM hierarquia_lideres WHERE user_id = ?', userId);
+      if (!lideres.length) return null;
+      const liderIds = lideres.map((l) => l.id).join(',');
+      const banco = await t.all(`SELECT DISTINCT banco_id FROM hierarquia_auditores WHERE lider_id IN (${liderIds})`);
+      return banco.map((r) => r.banco_id);
+    },
     /** Enfileira um e-mail na caixa de saída do HUB. Dentro de transação, passe o "t" como 4º argumento. */
     async notify(to, subject, html, t = pg) {
       const email = String(to || '').trim();

@@ -2,7 +2,8 @@
 // Roda na partida do servidor (desenvolvimento) ou com "npm run migrate" (produção/Vercel).
 import { pg } from './pg.js';
 
-const TABELAS = ['users', 'sessions', 'modules', 'user_modules', 'outbox', 'settings', 'ai_uso', 'module_migrations', 'auth_limites', 'password_resets', 'audit_log', 'app_tokens', 'app_push', 'uso_periodos', 'atividade'];
+const TABELAS = ['users', 'sessions', 'modules', 'user_modules', 'outbox', 'settings', 'ai_uso', 'module_migrations', 'auth_limites', 'password_resets', 'audit_log', 'app_tokens', 'app_push', 'uso_periodos', 'atividade',
+  'hierarquia_regionais', 'hierarquia_distritos', 'hierarquia_supervisores', 'hierarquia_lideres', 'hierarquia_auditores'];
 
 const SQL = `
 CREATE TABLE IF NOT EXISTS users (
@@ -38,7 +39,7 @@ CREATE TABLE IF NOT EXISTS modules (
 CREATE TABLE IF NOT EXISTS user_modules (
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   module_key TEXT NOT NULL,
-  role       TEXT NOT NULL CHECK (role IN ('solicitante','central','ambos','rtv')),
+  role       TEXT NOT NULL CHECK (role IN ('solicitante','central','ambos','rtv','auditor')),
   PRIMARY KEY (user_id, module_key)
 );
 CREATE INDEX IF NOT EXISTS user_modules_mod ON user_modules (module_key, role);
@@ -170,10 +171,94 @@ CREATE TABLE IF NOT EXISTS module_migrations (
   applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (module_key, version)
 );
+
+-- Hierarquia organizacional (Administração › Hierarquia): Regional (fixo: BCERO, BPRSC, BRSSO) > Distrito
+-- (a cidade — Maringá, Londrina etc., aqui já é um nível de verdade, não só referência) e, em paralelo, a
+-- cadeia Supervisor > Líder > Auditor, vinculada ao Distrito, usada para restringir quem um Líder pode
+-- escolher como auditor (a pessoa de campo) em outros sistemas (Adiantamento, Viagem, "motorista" em Frotas,
+-- "colaborador" em Equipamentos). Nome com prefixo "hierarquia_" para não confundir com "horas_distritos" do
+-- sistema Horas/Auditoria (planejamento de horas por distrito, outro conceito, nada a ver com esta hierarquia).
+-- Todas as tabelas da hierarquia (e a migração da forma antiga, Distrito > Regional, para esta) são feitas em
+-- migrarHierarquia(), abaixo: a reestruturação de um banco já existente precisa rodar numa ordem própria,
+-- antes de criar hierarquia_supervisores (que agora referencia o Distrito, não mais um contêiner de topo).
 `;
+
+// Regional (topo, fixo: BCERO/BPRSC/BRSSO) > Distrito (a cidade, nível funcional) > Supervisor > Líder > Auditor.
+// Bancos antigos tinham o nível trocado: um contêiner "hierarquia_distritos" no topo, "hierarquia_regionais"
+// no meio e "hierarquia_cidades" como simples referência (sem Supervisor/Líder vinculados). Antes de criar as
+// tabelas no formato novo, se detectar esse formato antigo: apaga os vínculos de Supervisor/Líder/Auditor que
+// apontavam pro contêiner de topo (não tem como saber pra qual Distrito/cidade cada um deveria ir — quem usa
+// re-anexa pela tela, agora no Distrito certo), descarta o contêiner de topo e promove as antigas "cidades" a
+// Distrito de verdade.
+async function migrarHierarquia() {
+  await pg.exec(`DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'hierarquia_regionais' AND column_name = 'distrito_id') THEN
+      DELETE FROM hierarquia_supervisores;
+      ALTER TABLE hierarquia_supervisores DROP CONSTRAINT IF EXISTS hierarquia_supervisores_distrito_id_fkey;
+      ALTER TABLE hierarquia_regionais DROP CONSTRAINT IF EXISTS hierarquia_regionais_distrito_id_fkey;
+      ALTER TABLE hierarquia_regionais DROP COLUMN distrito_id;
+      DROP TABLE IF EXISTS hierarquia_distritos;
+      ALTER TABLE hierarquia_cidades RENAME TO hierarquia_distritos;
+      ALTER TABLE hierarquia_distritos RENAME COLUMN cidade TO nome;
+      DROP INDEX IF EXISTS hierarquia_cidades_regional;
+      ALTER TABLE hierarquia_supervisores ADD CONSTRAINT hierarquia_supervisores_distrito_id_fkey
+        FOREIGN KEY (distrito_id) REFERENCES hierarquia_distritos(id) ON DELETE CASCADE;
+    END IF;
+  END $$;`);
+
+  await pg.exec(`
+    CREATE TABLE IF NOT EXISTS hierarquia_regionais (id SERIAL PRIMARY KEY, nome TEXT NOT NULL);
+    CREATE UNIQUE INDEX IF NOT EXISTS hierarquia_regionais_nome ON hierarquia_regionais (lower(nome));
+
+    CREATE TABLE IF NOT EXISTS hierarquia_distritos (
+      id          SERIAL PRIMARY KEY,
+      regional_id INTEGER NOT NULL REFERENCES hierarquia_regionais(id) ON DELETE CASCADE,
+      nome        TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS hierarquia_distritos_regional ON hierarquia_distritos (regional_id);
+
+    -- Supervisor e Líder são sempre contas de login. Uma mesma pessoa pode ser supervisor(a) em mais de um
+    -- distrito, e líder sob mais de um supervisor (ex.: um líder que atende dois distritos) — por isso o único
+    -- índice é no par distrito+pessoa (supervisor) ou supervisor+pessoa (líder), não na pessoa sozinha. O que
+    -- não pode é repetir a MESMA pessoa duas vezes no MESMO distrito/supervisor, nem ser supervisor e líder ao
+    -- mesmo tempo (ver checagem em adminHierarquia.js).
+    CREATE TABLE IF NOT EXISTS hierarquia_supervisores (
+      id          SERIAL PRIMARY KEY,
+      distrito_id INTEGER NOT NULL REFERENCES hierarquia_distritos(id) ON DELETE CASCADE,
+      user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS hierarquia_supervisores_distrito_user ON hierarquia_supervisores (distrito_id, user_id);
+
+    CREATE TABLE IF NOT EXISTS hierarquia_lideres (
+      id            SERIAL PRIMARY KEY,
+      supervisor_id INTEGER NOT NULL REFERENCES hierarquia_supervisores(id) ON DELETE CASCADE,
+      user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS hierarquia_lideres_supervisor ON hierarquia_lideres (supervisor_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS hierarquia_lideres_supervisor_user ON hierarquia_lideres (supervisor_id, user_id);
+
+    -- Auditor = pessoa do banco de pessoas da Contratação (contratacao_banco), com ou sem login próprio.
+    -- Sem FK para contratacao_banco: o núcleo migra antes dos módulos (contratacao ainda não existe nesse
+    -- momento numa base nova); o banco_id é validado na Administração, na hora de gravar o vínculo. Um mesmo
+    -- auditor pode ter mais de um líder (por isso o único índice é no par líder+auditor, não no auditor só).
+    CREATE TABLE IF NOT EXISTS hierarquia_auditores (
+      id       SERIAL PRIMARY KEY,
+      lider_id INTEGER NOT NULL REFERENCES hierarquia_lideres(id) ON DELETE CASCADE,
+      banco_id INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS hierarquia_auditores_lider_banco ON hierarquia_auditores (lider_id, banco_id);
+    CREATE INDEX IF NOT EXISTS hierarquia_auditores_banco ON hierarquia_auditores (banco_id);
+  `);
+
+  // Bancos criados antes de permitir supervisor/líder em mais de um distrito/supervisor: tira a restrição
+  // antiga (uma pessoa só podia ter um vínculo em todo o HUB) e deixa só o índice composto acima.
+  await pg.exec(`ALTER TABLE hierarquia_supervisores DROP CONSTRAINT IF EXISTS hierarquia_supervisores_user_id_key;`);
+  await pg.exec(`ALTER TABLE hierarquia_lideres DROP CONSTRAINT IF EXISTS hierarquia_lideres_user_id_key;`);
+}
 
 export async function migrarNucleo() {
   await pg.exec(SQL);
+  await migrarHierarquia();
   // Bucket PRIVADO dos arquivos (só existe no Supabase; no Postgres local a pasta "storage" não existe e isto é ignorado).
   // Sem políticas no storage.objects: só o servidor, com a chave secreta, lê e grava.
   try {
@@ -185,6 +270,13 @@ export async function migrarNucleo() {
     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'user_modules_role_check' AND pg_get_constraintdef(oid) NOT LIKE '%rtv%') THEN
       ALTER TABLE user_modules DROP CONSTRAINT user_modules_role_check;
       ALTER TABLE user_modules ADD CONSTRAINT user_modules_role_check CHECK (role IN ('solicitante','central','ambos','rtv'));
+    END IF;
+  END $$;`);
+  // Idem para o perfil Auditor (check-in semanal de veículo/equipamento no app).
+  await pg.exec(`DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'user_modules_role_check' AND pg_get_constraintdef(oid) NOT LIKE '%auditor%') THEN
+      ALTER TABLE user_modules DROP CONSTRAINT user_modules_role_check;
+      ALTER TABLE user_modules ADD CONSTRAINT user_modules_role_check CHECK (role IN ('solicitante','central','ambos','rtv','auditor'));
     END IF;
   END $$;`);
   // No Supabase as tabelas ficam visíveis pela API pública dele. Com RLS ligado e nenhuma

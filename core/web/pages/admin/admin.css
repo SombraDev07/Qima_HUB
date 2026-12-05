@@ -79,3 +79,28 @@
 .adm-tempo li time { color: var(--muted); font-variant-numeric: tabular-nums; }
 .adm-tempo-meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 3px; }
 .adm-tempo-det { margin-top: 4px; padding-left: 10px; border-left: 2px solid var(--line); }
+
+/* Administração › Hierarquia. Prefixo hq- (nomes de classe não mudaram quando o nível trocou: hq-distrito
+   é hoje o cartão de topo da Regional, e hq-regional é a linha de cada Distrito dentro dela). */
+.hq-card { margin-bottom: 14px; }
+.hq-distrito { border-left: 4px solid var(--brand); }
+.hq-titulo { margin: 0; font-size: 16px; flex: 1; }
+.hq-secao { margin-top: 14px; }
+.hq-secao-titulo { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 8px; }
+.hq-linha { display: flex; align-items: center; gap: 10px; }
+.hq-linha-fina { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.hq-linha-fina:last-child { border-bottom: none; }
+.hq-toggle { flex: 1; display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; padding: 4px 0; font: inherit; text-align: left; cursor: pointer; }
+.hq-bloco { margin-top: 8px; padding: 8px 0 8px 10px; border-left: 2px solid var(--line); }
+.hq-sub { margin-top: 8px; padding-left: 20px; display: grid; gap: 6px; }
+.hq-add { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.hq-add input, .hq-add select { flex: 1; }
+.hq-add-sm { margin-top: 6px; }
+.hq-regional { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+.hq-cidades { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.hq-chip { display: inline-flex; align-items: center; gap: 4px; background: #f0f1f3; border-radius: 999px; padding: 3px 10px; font-size: 12.5px; }
+.hq-chip button { background: none; border: 0; padding: 0; font: inherit; cursor: pointer; color: var(--muted); line-height: 1; }
+.hq-busca { position: relative; }
+.hq-opcoes { position: absolute; z-index: 5; left: 0; right: 0; top: 100%; margin-top: 2px; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.08); max-height: 220px; overflow: auto; }
+.hq-opcao { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 8px 12px; font: inherit; cursor: pointer; }
+.hq-opcao:hover { background: #f0f1f3; }

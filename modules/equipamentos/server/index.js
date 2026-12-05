@@ -7,7 +7,7 @@
 import migrations from './migrations.js';
 import relatorio from './relatorio.js';
 import {
-  RuleError, TIPOS, BASES, STATUS_EQ, STATUS_REQ, VALOR_MAX, isDate, hoje, txt, txtLivre, dataOuNula, esc, codigoSolicitacao,
+  RuleError, TIPOS, BASES, STATUS_EQ, STATUS_REQ, VALOR_MAX, isDate, hoje, domingoDaSemana, txt, txtLivre, dataOuNula, esc, codigoSolicitacao,
   ids, lerCpf, lerItens, necessidades, tipoValido, baseValida,
 } from './regras.js';
 
@@ -60,9 +60,10 @@ export default {
   },
 
   router(r, ctx) {
-    const { db, requireRole, notify, usuariosComPerfil } = ctx;
+    const { db, requireRole, notify, usuariosComPerfil, auditoresDoLider } = ctx;
     const sol = requireRole('solicitante'); // a central também passa (cria os próprios pedidos)
     const cen = requireRole('central');
+    const isCentral = (req) => ['central', 'ambos'].includes(req.moduleRole);
 
     function erro(res, err) {
       if (err instanceof RuleError) return res.status(err.status).json({ error: err.message, ...err.extra });
@@ -148,10 +149,17 @@ export default {
 
     // ------------------------------------------------------------ configuração
     // Projetos = a mesma lista da Central de Viagens (Hospedagens)
-    r.get('/config', ler(async () => ({
-      tipos: TIPOS, bases: BASES, status_eq: STATUS_EQ, status_req: STATUS_REQ,
-      projetos: (await db.all('SELECT nome FROM hospedagens_projetos WHERE ativo ORDER BY id')).map((x) => x.nome),
-    })));
+    r.get('/config', ler(async (req) => {
+      // Hierarquia (Administração › Hierarquia): para o líder, só colaboradores vinculados a ele — é só a
+      // sugestão do campo (texto livre), não impede digitar outro nome. null = sem vínculo cadastrado ainda.
+      const visiveis = isCentral(req) ? null : await auditoresDoLider(req.user.id, db);
+      const filtro = visiveis === null ? '' : ` AND id IN (${lista(visiveis)})`;
+      return {
+        tipos: TIPOS, bases: BASES, status_eq: STATUS_EQ, status_req: STATUS_REQ,
+        projetos: (await db.all('SELECT nome FROM hospedagens_projetos WHERE ativo ORDER BY id')).map((x) => x.nome),
+        colaboradores: (await db.all(`SELECT DISTINCT nome FROM contratacao_banco WHERE NOT demitido${filtro} ORDER BY nome`)).map((x) => x.nome),
+      };
+    }));
 
     // ============================================================ OPERAÇÃO (solicitante)
     r.get('/minhas', sol, ler(async (req) => (await db.all(`${SOLIC} WHERE s.solicitante_id = ? ORDER BY s.id DESC LIMIT 400`, req.user.id)).map(comNecessidade)));
@@ -237,8 +245,27 @@ export default {
     }));
 
     // ---- responsáveis: equipamentos que estão com pessoas, dos pedidos deste solicitante
-    r.get('/responsaveis', sol, ler(async (req) => (await db.all(`SELECT ${EQ_COLS} FROM equipamentos_itens
-      WHERE solicitante_id = ? AND status IN ('em_uso','devolucao_pendente') ORDER BY colaborador, tipo, id LIMIT 2000`, req.user.id)).map(eq)));
+    // leitura_semana: quando o colaborador confirmou (pelo líder) que o equipamento segue com ele, nesta semana
+    r.get('/responsaveis', sol, ler(async (req) => (await db.all(`SELECT ${EQ_COLS}, leitura_semana FROM (
+        SELECT e.*, lu.confirmado_em AS leitura_semana
+        FROM equipamentos_itens e
+        LEFT JOIN equipamentos_leituras lu ON lu.equipamento_id = e.id AND lu.semana_inicio = ?
+        WHERE e.solicitante_id = ? AND e.status IN ('em_uso','devolucao_pendente')
+      ) x ORDER BY colaborador, tipo, id LIMIT 2000`, domingoDaSemana(hoje()), req.user.id)).map(eq)));
+
+    // confirma, nesta semana, que o equipamento segue com o colaborador (líder registra pelo Painel do líder, em Frotas)
+    r.post('/responsaveis/leitura', sol, h(async (req, t) => {
+      const so = ids(req.body?.ids);
+      if (!so.length) throw new RuleError('Selecione os equipamentos.');
+      const alvo = await t.all(`SELECT id FROM equipamentos_itens WHERE solicitante_id = ? AND status = 'em_uso' AND id IN (${lista(so)})`, req.user.id);
+      if (!alvo.length) throw new RuleError('Nenhum equipamento em uso selecionado.');
+      const semana = domingoDaSemana(hoje());
+      for (const e of alvo) {
+        await t.run(`INSERT INTO equipamentos_leituras (equipamento_id, semana_inicio, registrado_por, registrado_por_nome)
+          VALUES (?, ?, ?, ?) ON CONFLICT (equipamento_id, semana_inicio) DO NOTHING`, e.id, semana, req.user.id, req.user.name);
+      }
+      return { confirmados: alvo.length };
+    }));
 
     const meusEquip = (t, req, so) => t.all(`SELECT ${EQ_COLS} FROM equipamentos_itens
       WHERE solicitante_id = ? AND status IN ('em_uso','devolucao_pendente') AND id IN (${lista(so)})`, req.user.id);

@@ -76,10 +76,13 @@ export default {
   },
 
   router(r, ctx) {
-    const { db, requireRole, notify, arquivos, limitar } = ctx;
+    const { db, requireRole, notify, arquivos, limitar, auditoresDoLider } = ctx;
     const sol = requireRole('solicitante');
     const cen = requireRole('central');
     const isCentral = (req) => ['central', 'ambos'].includes(req.moduleRole);
+    /** Hierarquia (Administração › Hierarquia): ids de contratacao_banco que o líder logado pode escolher
+     * como passageiro. null = sem filtro (Central, ou líder ainda sem vínculo cadastrado). */
+    const idsVisiveis = (req, t = db) => (isCentral(req) ? null : auditoresDoLider(req.user.id, t));
 
     function erro(res, err) {
       if (err instanceof RuleError) return res.status(err.status).json({ error: err.message });
@@ -218,8 +221,10 @@ export default {
       if (termo.length < 2) return [];
       const q = `%${termo.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const dig = isCentral(req) ? digitos(termo) : '';
+      const visiveis = await idsVisiveis(req);
+      const filtro = visiveis === null ? '' : ` AND id IN (${ids(visiveis)})`;
       const rows = await db.all(`SELECT ${CAMPOS_PESSOA} FROM contratacao_banco
-        WHERE nome ILIKE ? OR COALESCE(email,'') ILIKE ? ${dig.length >= 3 ? "OR regexp_replace(COALESCE(cpf,''), '\\D', '', 'g') LIKE ?" : ''}
+        WHERE (nome ILIKE ? OR COALESCE(email,'') ILIKE ? ${dig.length >= 3 ? "OR regexp_replace(COALESCE(cpf,''), '\\D', '', 'g') LIKE ?" : ''})${filtro}
         ORDER BY demitido, nome LIMIT 30`, q, q, ...(dig.length >= 3 ? [`%${dig}%`] : []));
       return rows.map(mascarar);
     }));

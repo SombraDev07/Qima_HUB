@@ -9,7 +9,12 @@ export type Veiculo = {
 };
 export type PedidoV = { id: number; codigo: string; data_retirada?: string | null; local?: string | null; categoria?: string | null; motivo?: string | null; motorista?: string | null; modalidade?: string | null; data_prevista?: string | null; status: string; status_label: string; resposta?: string | null; completo?: boolean; created_at: string; updated_at?: string };
 export type Foto = { id: number; angulo: string; lat: number | null; lon: number | null; tirada_em: string; autor_nome?: string };
-export type Config = { locais: string[]; categorias: string[]; modalidades: string[]; colaboradores: string[]; tipos_manutencao: string[]; angulos: string[] };
+export type Config = { locais: string[]; categorias: string[]; modalidades: string[]; colaboradores: string[]; tipos_manutencao: string[]; angulos: string[]; angulos_checklist: string[] };
+
+// ------------------------------------------------------------------ check-in semanal do auditor
+export type ChecklistSemana = { id: number; veiculo_id: number; semana_inicio: string; km: number | null; pneus_ok: boolean | null; seguranca_ok: boolean | null; observacao: string | null; autor_nome: string; created_at: string };
+export type VeiculoAuditor = { id: number; placa: string | null; modelo: string | null; status: string; status_label: string; fotos_angulos: number; fotos_total: number; fotos_faltando: string[]; checklist: ChecklistSemana | null };
+export type MeuChecklist = { semana_inicio: string; veiculos: VeiculoAuditor[] };
 export const TOM: Record<string, 'neutro' | 'info' | 'aviso' | 'ok' | 'marca' | 'erro'> = {
   rascunho: 'neutro', solicitado: 'aviso', aprovado: 'info', reprovado: 'marca', reservado: 'info', em_uso: 'ok', encerrado: 'neutro', substituido: 'neutro', trocado: 'neutro', pendente: 'aviso', agendado: 'ok', finalizado: 'neutro', cancelado: 'neutro',
 };

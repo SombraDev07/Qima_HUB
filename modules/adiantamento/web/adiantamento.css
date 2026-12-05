@@ -1,0 +1,10 @@
+/* Adiantamento — mesmo padrão visual das listas do HUB (cabeçalho escuro). Prefixo ad- */
+.ad-card-tabela { padding: 0; overflow: hidden; }
+.ad-scroll { overflow: auto; }
+.ad-table th { background: #0c303e; color: #fff; border-bottom: none; font-size: 12.5px; white-space: nowrap; }
+.ad-table td { padding: 5px 6px; vertical-align: middle; }
+.ad-table td input { height: 32px; padding: 4px 8px; font-size: 13px; width: 100%; min-width: 86px; }
+.ad-table tfoot td { background: #f4f6f8; }
+.ad-acoes-lin { text-align: right; white-space: nowrap; }
+.ad-acoes-lin > * + * { margin-left: 6px; }
+.ad-motivos { padding: 8px 12px; border-top: 1px solid var(--line); }

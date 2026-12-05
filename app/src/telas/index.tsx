@@ -130,7 +130,9 @@ export function Inicio() {
   }, [recarregar]);
   useFocusEffect(useCallback(() => { void atualizar(); setStatusBarStyle(t.fundo === '#f3f6f7' ? 'dark' : 'light'); }, [atualizar, t.fundo]));
 
-  const abrir = (s: Sistema) => { const d = sistemasApp[s.key]; nav.navigate(d ? `${s.key}.${d.inicial}` : 'SistemaVazio', { chave: s.key }); };
+  // Auditor (Frotas): sem a lista de pedidos/veículos do líder, só o check-in semanal do próprio veículo.
+  const telaInicial = (s: Sistema, d: typeof sistemasApp[string]) => (s.role === 'auditor' && d.telas.Auditor ? 'Auditor' : d.inicial);
+  const abrir = (s: Sistema) => { const d = sistemasApp[s.key]; nav.navigate(d ? `${s.key}.${telaInicial(s, d)}` : 'SistemaVazio', { chave: s.key }); };
   return (
     <View style={{ flex: 1, backgroundColor: t.cartao }}>
       <SafeAreaView edges={['top']} style={{ flex: 1 }}>

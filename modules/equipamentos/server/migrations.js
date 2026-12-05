@@ -83,4 +83,24 @@ export default [
       `);
     },
   },
+  {
+    // Leitura semanal: o responsável (Operação) confirma que o equipamento continua com o colaborador.
+    // Usada pelo Painel do líder, no sistema Frotas.
+    version: 2,
+    async up(db) {
+      await db.exec(`
+        CREATE TABLE equipamentos_leituras (
+          id                  SERIAL PRIMARY KEY,
+          equipamento_id      INTEGER NOT NULL REFERENCES equipamentos_itens(id) ON DELETE CASCADE,
+          semana_inicio       DATE NOT NULL,
+          confirmado_em       TIMESTAMPTZ NOT NULL DEFAULT now(),
+          registrado_por      INTEGER,
+          registrado_por_nome TEXT,
+          created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE UNIQUE INDEX equipamentos_leituras_semana ON equipamentos_leituras (equipamento_id, semana_inicio);
+        ALTER TABLE equipamentos_leituras ENABLE ROW LEVEL SECURITY;
+      `);
+    },
+  },
 ];

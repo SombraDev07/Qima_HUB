@@ -58,8 +58,13 @@ export function ProjetoSelect({ projetos, value, onChange, autoFocus }) {
   );
 }
 
+/** Sugestão (não obriga) de nome: lista vinda da hierarquia do líder, quando cadastrada — ver Administração › Hierarquia. */
+function Colaboradores({ id, lista }) {
+  return <datalist id={id}>{(lista || []).map((n) => <option key={n} value={n} />)}</datalist>;
+}
+
 /** Janela para informar o responsável (adicionar ou substituir usuário). */
-export function UsuarioModal({ titulo, aviso, ok, comPeriodo = true, projetos, onClose, onSalvar }) {
+export function UsuarioModal({ titulo, aviso, ok, comPeriodo = true, projetos, colaboradores, onClose, onSalvar }) {
   const [f, setF] = useState({ nome: '', projeto: '', superior: '', inicio: todayISO(), fim: '' });
   const [run, busy] = useAction();
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -69,7 +74,10 @@ export function UsuarioModal({ titulo, aviso, ok, comPeriodo = true, projetos, o
       footer={<><Button variant="outline" onClick={onClose}>Cancelar</Button><Button onClick={salvar} disabled={busy || !f.nome.trim()}>{ok}</Button></>}>
       {aviso && <p className="small muted eq-m0">{aviso}</p>}
       <div className="eq-grid2">
-        <Field label="Responsável pelo equipamento"><input value={f.nome} onChange={set('nome')} placeholder="Nome completo" autoFocus maxLength={120} /></Field>
+        <Field label="Responsável pelo equipamento">
+          <input value={f.nome} onChange={set('nome')} placeholder="Nome completo" autoFocus maxLength={120} list="eq-colab-usuario" />
+        </Field>
+        <Colaboradores id="eq-colab-usuario" lista={colaboradores} />
         <Field label="Projeto">{projetos ? <ProjetoSelect projetos={projetos} value={f.projeto} onChange={set('projeto')} /> : <input value={f.projeto} onChange={set('projeto')} placeholder="Projeto" maxLength={80} />}</Field>
         <Field label="Superior"><input value={f.superior} onChange={set('superior')} placeholder="Gestor responsável" maxLength={80} /></Field>
         {comPeriodo && <span />}
@@ -99,7 +107,10 @@ export function PedidoModal({ cfg, inicial, onClose, onSalvar }) {
         <Field label="Base de entrega"><select value={f.base} onChange={set('base')}>{cfg.bases.map((b) => <option key={b}>{b}</option>)}</select></Field>
         <Field label="Data de retirada"><input type="date" value={f.retirada || ''} onChange={set('retirada')} /></Field>
         <Field label="Devolução prevista"><input type="date" value={f.devolucao || ''} min={f.retirada || undefined} onChange={set('devolucao')} /></Field>
-        <Field label="Colaborador (opcional)" hint="Pode ser informado depois, em Substituir usuário."><input value={f.colaborador} onChange={set('colaborador')} placeholder="Nome completo" maxLength={120} /></Field>
+        <Field label="Colaborador (opcional)" hint="Pode ser informado depois, em Substituir usuário.">
+          <input value={f.colaborador} onChange={set('colaborador')} placeholder="Nome completo" maxLength={120} list="eq-colab-pedido" />
+          <Colaboradores id="eq-colab-pedido" lista={cfg.colaboradores} />
+        </Field>
         <Field label="CPF do colaborador (opcional)"><input value={f.cpf || ''} onChange={set('cpf')} placeholder="000.000.000-00" inputMode="numeric" maxLength={14} /></Field>
       </div>
       <div className="eq-label">Itens solicitados</div>

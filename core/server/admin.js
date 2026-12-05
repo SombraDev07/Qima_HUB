@@ -7,9 +7,11 @@ import { aiCarregar, aiConfigPublica, aiSalvar, aiTestar, aiUso } from './lib/ai
 import { contatoCentral, salvarContatoCentral } from './lib/app.js';
 import { ErroRelatorio, enviarExcel, gerarExcel, sistemasComRelatorio } from './relatorios.js';
 import { rotasAtividade } from './adminAtividade.js';
+import { rotasHierarquia } from './adminHierarquia.js';
 
 // 'rtv' existe como perfil, mas ainda não dá acesso a nenhuma tela (ver moduleLoader.js).
-const ROLES = new Set(['solicitante', 'central', 'ambos', 'rtv']);
+// 'auditor' só existe no app: check-in semanal do veículo (Frotas). Sem telas no site.
+const ROLES = new Set(['solicitante', 'central', 'ambos', 'rtv', 'auditor']);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 async function saveAccess(t, userId, access) {
@@ -34,6 +36,7 @@ export function adminRouter() {
   const r = express.Router();
 
   rotasAtividade(r); // quem está online, tempo de uso e o que cada pessoa fez (adminAtividade.js)
+  rotasHierarquia(r); // Distrito/Regional e a cadeia Supervisor/Líder/Auditor (adminHierarquia.js)
 
   // ---------- Usuários ----------
   r.get('/users', a(async (_req, res) => {

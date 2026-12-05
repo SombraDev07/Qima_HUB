@@ -79,7 +79,7 @@ export type Sistema = {
   icon: string;
   labels: { solicitante: string; central: string };
   status: 'ativo' | 'em_breve';
-  role: 'solicitante' | 'central' | 'ambos' | 'rtv';
+  role: 'solicitante' | 'central' | 'ambos' | 'rtv' | 'auditor';
   summary: string | null;
 };
 export type Eu = { user: { id: number; name: string; email: string; is_admin: boolean }; modules: Sistema[] };

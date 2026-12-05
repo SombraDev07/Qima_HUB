@@ -31,7 +31,10 @@ const LARGURA = 1400;
 
 export function Camera() {
   const nav = useNavigation<any>();
-  const { veiculoId, angulo, rotulo } = useRoute().params as { veiculoId: number; angulo: string; rotulo: string };
+  const { veiculoId, angulo, rotulo, destino } = useRoute().params as { veiculoId: number; angulo: string; rotulo: string; destino?: string };
+  // destino = caminho da API que recebe o upload (padrão: foto de ativação do carro); o check-in semanal do
+  // auditor passa o seu próprio ("/api/m/frotas/meu-checklist/:id/fotos").
+  const caminho = destino || `/api/m/frotas/veiculos/${veiculoId}/fotos`;
   const { usuario } = useAuth();
   const avisar = useAviso();
   const { executar, ocupado } = useAcao();
@@ -67,11 +70,11 @@ export function Camera() {
       const qs = new URLSearchParams({ angulo, tirada_em: foto.quando.toISOString().slice(0, 19),
         ...(semGps ? {} : { lat: String(foto.lat), lon: String(foto.lon), precisao: foto.precisao != null ? String(foto.precisao) : '' }) }).toString();
       try {
-        await enviarArquivo(`/api/m/frotas/veiculos/${veiculoId}/fotos?${qs}`, arquivo, 'image/jpeg');
+        await enviarArquivo(`${caminho}?${qs}`, arquivo, 'image/jpeg');
         return 'enviada' as const;
       } catch (e) {
         // sem internet: guarda no aparelho e sobe sozinha depois (com a data, a hora e o GPS do clique)
-        if (e instanceof ApiErro && e.status === 0) { await enfileirar({ veiculoId, angulo, rotulo, qs }, arquivo); return 'fila' as const; }
+        if (e instanceof ApiErro && e.status === 0) { await enfileirar({ veiculoId, angulo, rotulo, destino: caminho, qs }, arquivo); return 'fila' as const; }
         throw e;
       }
     });

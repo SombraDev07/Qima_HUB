@@ -5,6 +5,7 @@ import { Button, Card, Empty, Field, FiltroSelect, Modal, PageHeader, fmtDate, f
 import {
   ChamadoDialog, Colaboradores, DIAS_MENSAL, FotosCarro, Opcoes, PrazoTag, Status, TipoChamado, TrocaForm, km, somaDias, tipoModalidade, useConfig, veic,
 } from './shared.jsx';
+import PainelLider from './PainelLider.jsx';
 
 const EDITAVEL = (p) => ['rascunho', 'reprovado'].includes(p.status);
 const CHIPS = [
@@ -347,6 +348,7 @@ export default function Solicitante(props) {
     <Routes>
       <Route index element={<MeusPedidos {...props} />} />
       <Route path="veiculos" element={<MeusVeiculos {...props} />} />
+      <Route path="painel" element={<PainelLider {...props} />} />
     </Routes>
   );
 }

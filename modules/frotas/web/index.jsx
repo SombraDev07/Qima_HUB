@@ -8,7 +8,7 @@ import './frotas.css';
 function Shell({ module, area, children }) {
   const base = `/m/${module.key}/${area}`;
   const links = area === 'solicitante'
-    ? [{ to: base, label: 'Meus pedidos', end: true }, { to: `${base}/veiculos`, label: 'Meus veículos' }]
+    ? [{ to: base, label: 'Meus pedidos', end: true }, { to: `${base}/veiculos`, label: 'Meus veículos' }, { to: `${base}/painel`, label: 'Painel do líder' }]
     : [
       { to: base, label: 'Aprovações', end: true }, { to: `${base}/reservas`, label: 'Novos pedidos' }, { to: `${base}/ativar`, label: 'Ativar veículo' },
       { to: `${base}/chamados`, label: 'Chamados' }, { to: `${base}/controle`, label: 'Controle mestre' }, { to: `${base}/configuracoes`, label: 'Configurações' },

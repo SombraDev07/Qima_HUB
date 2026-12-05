@@ -7,8 +7,8 @@ import crypto from 'node:crypto';
 import migrations from './migrations.js';
 import relatorio from './relatorio.js';
 import {
-  RuleError, isDate, hoje, agora, brDate, txt, esc, codigo, normPlaca, inteiro, dinheiro, lista, nomes, ids, log, logs, pedidoCompleto, tipoModalidade, prazoPrevisto, somaDias,
-  situacaoChamado, PEDIDO_STATUS, VEICULO_STATUS, CHAMADO_TIPO, CHAMADO_STATUS, CHAMADO_ABERTO, TIPOS_MANUTENCAO, HORAS, ANGULOS,
+  RuleError, isDate, hoje, agora, domingoDaSemana, brDate, txt, esc, codigo, normPlaca, inteiro, dinheiro, lista, nomes, ids, log, logs, pedidoCompleto, tipoModalidade, prazoPrevisto, somaDias,
+  situacaoChamado, PEDIDO_STATUS, VEICULO_STATUS, CHAMADO_TIPO, CHAMADO_STATUS, CHAMADO_ABERTO, TIPOS_MANUTENCAO, HORAS, ANGULOS, ANGULOS_CHECKLIST,
 } from './regras.js';
 
 const MIMES = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' };
@@ -71,9 +71,10 @@ export default {
   },
 
   router(r, ctx) {
-    const { db, requireRole, notify, usuariosComPerfil, arquivos, files, limitar } = ctx;
+    const { db, requireRole, notify, usuariosComPerfil, arquivos, files, limitar, auditoresDoLider } = ctx;
     const sol = requireRole('solicitante');
     const cen = requireRole('central');
+    const aud = requireRole('auditor');
     const isCentral = (req) => ['central', 'ambos'].includes(req.moduleRole);
 
     function erro(res, err) {
@@ -116,7 +117,7 @@ export default {
       const abertos = new Map((await t.all(`SELECT DISTINCT ON (veiculo_id) * FROM frotas_chamados
         WHERE veiculo_id IN (${lst}) AND status IN (${ABERTO_SQL}) ORDER BY veiculo_id, id DESC`)).map((c) => [c.veiculo_id, c]));
       const fotos = new Map();
-      for (const f of await t.all(`SELECT DISTINCT veiculo_id, angulo FROM frotas_fotos WHERE veiculo_id IN (${lst})`)) {
+      for (const f of await t.all(`SELECT DISTINCT veiculo_id, angulo FROM frotas_fotos WHERE veiculo_id IN (${lst}) AND contexto = 'ativacao'`)) {
         if (!fotos.has(f.veiculo_id)) fotos.set(f.veiculo_id, new Set());
         fotos.get(f.veiculo_id).add(f.angulo);
       }
@@ -138,12 +139,19 @@ export default {
 
     // ------------------------------------------------------------ apoio
     // Motoristas = banco de pessoas da Contratação (o mesmo da Hospedagem). Demitidos não aparecem.
-    const motoristas = async (t) => (await t.all('SELECT DISTINCT nome FROM contratacao_banco WHERE NOT demitido ORDER BY nome')).map((x) => x.nome);
-    r.get('/config', ler(async () => ({
-      locais: await nomes(db, 'locais'), categorias: await nomes(db, 'categorias'), modalidades: await nomes(db, 'modalidades'),
-      colaboradores: await motoristas(db), tipos_manutencao: TIPOS_MANUTENCAO, horas: HORAS, angulos: ANGULOS,
-      pedido_status: PEDIDO_STATUS, veiculo_status: VEICULO_STATUS, chamado_tipo: CHAMADO_TIPO, chamado_status: CHAMADO_STATUS,
-    })));
+    // soIds (ids de contratacao_banco): quando vem, restringe a lista a essas pessoas (hierarquia do líder).
+    const motoristas = async (t, soIds = null) => (await t.all(`SELECT DISTINCT nome FROM contratacao_banco
+      WHERE NOT demitido${soIds ? ` AND id IN (${ids(soIds)})` : ''} ORDER BY nome`)).map((x) => x.nome);
+    r.get('/config', ler(async (req) => {
+      // Hierarquia (Administração › Hierarquia): para o líder, só os motoristas vinculados a ele — é só a
+      // sugestão do campo (texto livre), não impede digitar outro nome. null = sem vínculo cadastrado ainda.
+      const visiveis = isCentral(req) ? null : await auditoresDoLider(req.user.id, db);
+      return {
+        locais: await nomes(db, 'locais'), categorias: await nomes(db, 'categorias'), modalidades: await nomes(db, 'modalidades'),
+        colaboradores: await motoristas(db, visiveis), tipos_manutencao: TIPOS_MANUTENCAO, horas: HORAS, angulos: ANGULOS, angulos_checklist: ANGULOS_CHECKLIST,
+        pedido_status: PEDIDO_STATUS, veiculo_status: VEICULO_STATUS, chamado_tipo: CHAMADO_TIPO, chamado_status: CHAMADO_STATUS,
+      };
+    }));
 
     const podeVerVeiculo = (req, v) => isCentral(req) || v.responsavel_id === req.user.id;
     const veiculoVisivel = async (t, req) => {
@@ -152,18 +160,32 @@ export default {
       return v;
     };
 
+    // Auditor = o próprio motorista (sem conta de líder): o "dono" aqui é o nome em frotas_veiculos.motorista,
+    // não responsavel_id. Só vê o que está em uso com o nome dele (comparação sem acento não existe hoje no
+    // banco de motoristas, então usa só trim + minúsculas, igual ao datalist do "Ativar").
+    const ehMotorista = (v, req) => v.status === 'em_uso' && String(v.motorista || '').trim().toLowerCase() === String(req.user.name || '').trim().toLowerCase();
+    const meusVeiculosAuditor = (t, req) => t.all(`${VEICULOS} WHERE lower(trim(v.motorista)) = lower(trim(?)) AND v.status = 'em_uso' ORDER BY v.id`, req.user.name);
+    const veiculoDoAuditor = async (t, req) => {
+      const v = await getVeiculo(t, req.params.id);
+      if (!ehMotorista(v, req)) throw new RuleError('Veículo não encontrado', 404);
+      return v;
+    };
+
     // ------------------------------------------------------------ fotos do carro
     // TODO(migração): os arquivos ainda ficam em disco local; passam para o Supabase Storage na etapa de arquivos.
     r.get('/veiculos/:id/fotos', ler(async (req) => {
       const v = await veiculoVisivel(db, req);
       // cada placa tem as suas fotos: as das placas anteriores do mesmo contrato não entram
-      return db.all('SELECT * FROM frotas_fotos WHERE veiculo_id = ? ORDER BY id DESC', v.id);
+      // (fotos do check-in semanal do auditor ficam na mesma tabela, mas não aparecem aqui — ver /meu-checklist)
+      return db.all("SELECT * FROM frotas_fotos WHERE veiculo_id = ? AND contexto = 'ativacao' ORDER BY id DESC", v.id);
     }));
 
     r.get('/foto/:id', async (req, res) => {
       try {
-        const f = await db.get('SELECT f.codigo, f.mime, f.arquivo, v.responsavel_id FROM frotas_fotos f JOIN frotas_veiculos v ON v.id = f.veiculo_id WHERE f.id = ?', Number(req.params.id) || 0);
-        if (!f || (!isCentral(req) && f.responsavel_id !== req.user.id)) return res.status(404).json({ error: 'Foto não encontrada' });
+        const f = await db.get(`SELECT f.codigo, f.mime, f.arquivo, f.contexto, v.responsavel_id, v.motorista FROM frotas_fotos f
+          JOIN frotas_veiculos v ON v.id = f.veiculo_id WHERE f.id = ?`, Number(req.params.id) || 0);
+        const doAuditor = f && f.contexto === 'checklist' && String(f.motorista || '').trim().toLowerCase() === String(req.user.name || '').trim().toLowerCase();
+        if (!f || (!isCentral(req) && f.responsavel_id !== req.user.id && !doAuditor)) return res.status(404).json({ error: 'Foto não encontrada' });
         res.setHeader('Content-Type', f.mime);
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Cache-Control', 'private, max-age=86400');
@@ -436,6 +458,125 @@ export default {
 
     r.get('/meus/chamados', sol, ler(async (req) => (await db.all(`SELECT c.* FROM frotas_chamados c JOIN frotas_veiculos v ON v.id = c.veiculo_id
       WHERE v.responsavel_id = ? OR c.solicitante_id = ? ORDER BY c.id DESC LIMIT 200`, req.user.id, req.user.id)).map(chamadoView)));
+
+    // ---- checklist semanal do veículo (km + pneus/segurança + observação)
+    r.post('/veiculos/:id/checklist', sol, h(async (req, t) => {
+      const v = await getVeiculo(t, req.params.id);
+      if (v.responsavel_id !== req.user.id) throw new RuleError('Veículo não encontrado', 404);
+      if (v.status !== 'em_uso') throw new RuleError('Só veículo em uso recebe checklist.');
+      const b = req.body || {};
+      const km = inteiro(b.km, 'Km');
+      const semana = domingoDaSemana(hoje());
+      await t.run(`INSERT INTO frotas_checklists (veiculo_id, semana_inicio, km, pneus_ok, seguranca_ok, observacao, autor_id, autor_nome)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (veiculo_id, semana_inicio) DO UPDATE SET
+          km = EXCLUDED.km, pneus_ok = EXCLUDED.pneus_ok, seguranca_ok = EXCLUDED.seguranca_ok,
+          observacao = EXCLUDED.observacao, autor_id = EXCLUDED.autor_id, autor_nome = EXCLUDED.autor_nome`,
+      v.id, semana, km, !!b.pneus_ok, !!b.seguranca_ok, txt(b.observacao, 500), req.user.id, req.user.name);
+      return t.get('SELECT * FROM frotas_checklists WHERE veiculo_id = ? AND semana_inicio = ?', v.id, semana);
+    }));
+
+    // ---- check-in semanal do auditor (motorista com conta própria no app, sem passar pelo líder)
+    r.get('/meu-checklist', aud, ler(async (req) => {
+      const semana = domingoDaSemana(hoje());
+      const veiculos = await meusVeiculosAuditor(db, req);
+      if (!veiculos.length) return { semana_inicio: semana, veiculos: [] };
+      const lst = ids(veiculos.map((v) => v.id));
+      const checklists = new Map((await db.all(`SELECT * FROM frotas_checklists WHERE veiculo_id IN (${lst}) AND semana_inicio = ?`, semana)).map((c) => [c.veiculo_id, c]));
+      const fotos = new Map();
+      for (const f of await db.all(`SELECT veiculo_id, angulo FROM frotas_fotos WHERE veiculo_id IN (${lst}) AND contexto = 'checklist' AND semana_inicio = ?`, semana)) {
+        if (!fotos.has(f.veiculo_id)) fotos.set(f.veiculo_id, new Set());
+        fotos.get(f.veiculo_id).add(f.angulo);
+      }
+      return {
+        semana_inicio: semana,
+        veiculos: veiculos.map((v) => {
+          const feitos = fotos.get(v.id) || new Set();
+          const faltando = ANGULOS_CHECKLIST.filter((a) => !feitos.has(a));
+          return {
+            id: v.id, placa: v.placa, modelo: v.modelo, status: v.status, status_label: VEICULO_STATUS[v.status],
+            fotos_angulos: ANGULOS_CHECKLIST.length - faltando.length, fotos_total: ANGULOS_CHECKLIST.length, fotos_faltando: faltando,
+            checklist: checklists.get(v.id) || null,
+          };
+        }),
+      };
+    }));
+
+    r.get('/meu-checklist/:id/fotos', aud, ler(async (req) => {
+      const v = await veiculoDoAuditor(db, req);
+      const semana = domingoDaSemana(hoje());
+      return db.all("SELECT * FROM frotas_fotos WHERE veiculo_id = ? AND contexto = 'checklist' AND semana_inicio = ? ORDER BY id DESC", v.id, semana);
+    }));
+
+    r.post('/meu-checklist/:id/fotos', aud, limitar({ nome: 'foto', max: 120, porDia: 100 }), express.raw({ type: () => true, limit: MAX_UPLOAD }), async (req, res) => {
+      let arquivo = null;
+      try {
+        const v = await veiculoDoAuditor(db, req);
+        const angulo = String(req.query.angulo || '');
+        if (!ANGULOS_CHECKLIST.includes(angulo)) throw new RuleError('Lado da foto inválido.');
+        const temGps = req.query.lat != null && req.query.lat !== '' && req.query.lon != null && req.query.lon !== '';
+        const lat = temGps ? Number(req.query.lat) : null; const lon = temGps ? Number(req.query.lon) : null;
+        if (temGps && (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0) || Math.abs(lat) > 90 || Math.abs(lon) > 180)) {
+          throw new RuleError('Localização inválida. Tire a foto de novo.');
+        }
+        const mime = String(req.headers['content-type'] || '').split(';')[0];
+        if (!MIMES[mime]) throw new RuleError('Envie uma foto (JPG, PNG ou WEBP).');
+        if (!req.body?.length) throw new RuleError('Foto vazia.');
+        { const ruim = arquivos.conferir(req.body, mime); if (ruim) throw new RuleError(ruim); }
+        const tirada = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(req.query.tirada_em || '')) ? String(req.query.tirada_em).slice(0, 19).replace('T', ' ') : agora();
+        const quando = Date.parse(`${tirada.replace(' ', 'T')}Z`);
+        if (Number.isNaN(quando)) throw new RuleError('Data da foto inválida.');
+        if (quando > Date.now() + 10 * 60_000) throw new RuleError('A data e a hora do aparelho estão erradas (no futuro). Acerte o relógio do celular e tire a foto de novo.');
+        if (quando < Date.now() - 3 * 86400_000) throw new RuleError('Foto tirada há mais de 3 dias. Tire uma foto nova.');
+        arquivo = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${MIMES[mime]}`;
+        await arquivos.salvar(arquivo, req.body, mime);
+        const semana = domingoDaSemana(hoje());
+        const foto = await db.tx(async (t) => {
+          const { id } = await t.get(`INSERT INTO frotas_fotos (veiculo_id, angulo, arquivo, mime, tamanho, lat, lon, precisao, tirada_em, autor_id, autor_nome, autor_email, contexto, semana_inicio)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'checklist', ?) RETURNING id`, v.id, angulo, arquivo, mime, req.body.length, lat, lon,
+          Number.isFinite(Number(req.query.precisao)) && req.query.precisao !== '' && req.query.precisao != null ? Number(req.query.precisao) : null,
+          tirada, req.user.id, req.user.name, req.user.email, semana);
+          await log(t, { veiculo: v.id }, req.user, 'Foto do check-in semanal', `${angulo} · ${temGps ? `${lat.toFixed(5)}, ${lon.toFixed(5)}` : 'sem GPS'}`);
+          return t.get('UPDATE frotas_fotos SET codigo = ? WHERE id = ? RETURNING *', codigo('FT', id), id);
+        });
+        res.status(201).json(foto);
+      } catch (e) {
+        if (arquivo) arquivos.apagar(arquivo);
+        erro(res, e);
+      }
+    });
+
+    r.post('/meu-checklist/:id', aud, h(async (req, t) => {
+      const v = await veiculoDoAuditor(t, req);
+      const b = req.body || {};
+      const km = inteiro(b.km, 'Km');
+      const semana = domingoDaSemana(hoje());
+      await t.run(`INSERT INTO frotas_checklists (veiculo_id, semana_inicio, km, pneus_ok, seguranca_ok, observacao, autor_id, autor_nome)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (veiculo_id, semana_inicio) DO UPDATE SET
+          km = EXCLUDED.km, pneus_ok = EXCLUDED.pneus_ok, seguranca_ok = EXCLUDED.seguranca_ok,
+          observacao = EXCLUDED.observacao, autor_id = EXCLUDED.autor_id, autor_nome = EXCLUDED.autor_nome`,
+      v.id, semana, km, !!b.pneus_ok, !!b.seguranca_ok, txt(b.observacao, 500), req.user.id, req.user.name);
+      return t.get('SELECT * FROM frotas_checklists WHERE veiculo_id = ? AND semana_inicio = ?', v.id, semana);
+    }));
+
+    // ---- painel do líder: veículos (próprios) + equipamentos (do sistema Equipamentos) da sua equipe, nesta semana
+    r.get('/painel-lider', sol, ler(async (req) => {
+      const semana = domingoDaSemana(hoje());
+      const veiculos = await db.all(`SELECT v.id, v.placa, v.modelo, v.motorista, c.km, c.pneus_ok, c.seguranca_ok, c.created_at AS confirmado_em
+        FROM frotas_veiculos v
+        LEFT JOIN frotas_checklists c ON c.veiculo_id = v.id AND c.semana_inicio = ?
+        WHERE v.responsavel_id = ? AND v.status = 'em_uso' ORDER BY v.motorista, v.id`, semana, req.user.id);
+      const equipamentos = await db.all(`SELECT e.id, e.tipo, e.patrimonio, e.modelo, e.colaborador, lu.confirmado_em
+        FROM equipamentos_itens e
+        LEFT JOIN equipamentos_leituras lu ON lu.equipamento_id = e.id AND lu.semana_inicio = ?
+        WHERE e.solicitante_id = ? AND e.status = 'em_uso' ORDER BY e.colaborador, e.tipo, e.id`, semana, req.user.id);
+      return {
+        semana_inicio: semana,
+        veiculos: veiculos.map((v) => ({ ...v, lido: !!v.confirmado_em })),
+        equipamentos: equipamentos.map((e) => ({ ...e, lido: !!e.confirmado_em })),
+      };
+    }));
 
     r.post('/meus/veiculos/:id/chamados', sol, h(async (req, t) => {
       const v = await getVeiculo(t, req.params.id);

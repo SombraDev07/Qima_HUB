@@ -6,6 +6,13 @@ export class RuleError extends Error {
 
 export const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 export const hoje = () => new Date().toISOString().slice(0, 10);
+
+/** Domingo da semana de uma data (o "semana_inicio" usado no checklist semanal do veículo). */
+export function domingoDaSemana(iso) {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - d.getUTCDay());
+  return d.toISOString().slice(0, 10);
+}
 export const agora = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
 export const brDate = (s) => (isDate(String(s || '').slice(0, 10)) ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : '-');
 export const txt = (v, max = 500) => { const s = String(v ?? '').trim(); return s ? s.slice(0, max) : null; };
@@ -55,6 +62,8 @@ export const HORAS = ['08:00', '09:00', '10:00', '11:00', '13:00', '14:00', '15:
 // Fotos do carro (opcionais: o veículo pode ser ativado sem elas)
 export const ANGULOS = ['Frontal', 'Traseira', 'Lateral esquerda', 'Lateral direita', 'Interior', 'Painel', 'Triângulo', 'Medidor de pneu', 'Estepe + Macaco',
   'Documento do veículo', 'CNH', 'CPF/RG'];
+// Fotos do check-in semanal do auditor (opcionais, separadas das de ativação: ver contexto em frotas_fotos)
+export const ANGULOS_CHECKLIST = ['Frente', 'Lateral esquerda', 'Traseira', 'Lateral direita', 'Odômetro'];
 
 // As funções abaixo recebem "db": o banco (pg) ou, dentro de transação, o "t".
 // "tabela" é sempre um nome fixo deste sistema (locais, categorias, modalidades, colaboradores), nunca texto da tela.

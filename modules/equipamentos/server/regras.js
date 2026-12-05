@@ -16,6 +16,13 @@ export const VALOR_MAX = 1_000_000;
 
 export const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 export const hoje = () => new Date().toISOString().slice(0, 10);
+
+/** Domingo da semana de uma data (o "semana_inicio" usado na leitura semanal). */
+export function domingoDaSemana(iso) {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - d.getUTCDay());
+  return d.toISOString().slice(0, 10);
+}
 export const txt = (v, max = 500) => { const s = String(v ?? '').trim().replace(/\s+/g, ' '); return s ? s.slice(0, max) : null; };
 export const txtLivre = (v, max = 1000) => { const s = String(v ?? '').trim(); return s ? s.slice(0, max) : null; };
 export const dataOuNula = (v) => (isDate(v) ? v : null);

@@ -1,0 +1,10 @@
+{
+  "key": "adiantamento",
+  "title": "Adiantamento",
+  "description": "Adiantamento de colaboradores em campo: 1ª solicitação pelo RH, as seguintes pelo líder",
+  "icon": "wallet",
+  "version": "1.0.0",
+  "order": 11,
+  "defaultStatus": "ativo",
+  "labels": { "solicitante": "Minhas solicitações", "central": "Central RH" }
+}

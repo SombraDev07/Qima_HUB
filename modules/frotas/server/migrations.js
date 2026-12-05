@@ -181,4 +181,38 @@ export default [
       `);
     },
   },
+  {
+    // Checklist semanal do veículo (km + pneus/segurança + observação). Usado no Painel do líder.
+    version: 5,
+    async up(db) {
+      await db.exec(`
+        CREATE TABLE frotas_checklists (
+          id            SERIAL PRIMARY KEY,
+          veiculo_id    INTEGER NOT NULL REFERENCES frotas_veiculos(id) ON DELETE CASCADE,
+          semana_inicio DATE NOT NULL,
+          km            INTEGER,
+          pneus_ok      BOOLEAN,
+          seguranca_ok  BOOLEAN,
+          observacao    TEXT,
+          autor_id      INTEGER,
+          autor_nome    TEXT,
+          created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE UNIQUE INDEX frotas_checklists_semana ON frotas_checklists (veiculo_id, semana_inicio);
+        ALTER TABLE frotas_checklists ENABLE ROW LEVEL SECURITY;
+      `);
+    },
+  },
+  {
+    // Fotos do check-in semanal do auditor usam a mesma tabela das fotos de ativação, mas marcadas por
+    // contexto e semana (para não entrar na contagem de fotos da ativação nem aparecer para o líder).
+    version: 6,
+    async up(db) {
+      await db.exec(`
+        ALTER TABLE frotas_fotos ADD COLUMN IF NOT EXISTS contexto TEXT NOT NULL DEFAULT 'ativacao';
+        ALTER TABLE frotas_fotos ADD COLUMN IF NOT EXISTS semana_inicio DATE;
+        CREATE INDEX IF NOT EXISTS frotas_fotos_checklist ON frotas_fotos (veiculo_id, semana_inicio) WHERE contexto = 'checklist';
+      `);
+    },
+  },
 ];

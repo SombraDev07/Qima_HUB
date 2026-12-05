@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Route, Routes } from 'react-router-dom';
-import { Plus, Send, Repeat, Undo2, Pencil, Trash2, UserRound } from 'lucide-react';
-import { Button, Card, Empty, FiltroSelect, PageHeader, fmtDate, norm, useAction, useConfirm, usePrompt } from '@hub';
+import { Plus, Send, Repeat, Undo2, Pencil, Trash2, UserRound, CheckCircle2 } from 'lucide-react';
+import { Badge, Button, Card, Empty, FiltroSelect, PageHeader, fmtDate, fmtDateTime, norm, useAction, useConfirm, usePrompt } from '@hub';
 import { Barra, Kpi, PedidoModal, Status, UsuarioModal, dash, qtdTipo, useSelecao } from './shared.jsx';
 
 const KPIS = ['rascunho', 'enviado', 'reservado', 'em_uso', 'devolucao_pendente'];
@@ -135,6 +135,7 @@ function Responsaveis({ api }) {
     }
   };
   const trocar = (ks) => acao(() => api.post('/responsaveis/troca', { ids: idsDe(ks) }), (r) => `${r.criadas} solicitação(ões) de troca criada(s) como rascunho`);
+  const confirmarLeitura = (ks) => acao(() => api.post('/responsaveis/leitura', { ids: idsDe(ks) }), (r) => `${r.confirmados} equipamento(s) confirmado(s) nesta semana`);
   const todos = vis.length > 0 && vis.every((g) => sel.has(g.k));
   const ks = [...sel];
 
@@ -147,6 +148,7 @@ function Responsaveis({ api }) {
         <FiltroSelect label="Base" value={base} onChange={setBase} options={cfg?.bases || []} />
       </div>
       <Barra n={ks.length} vazio="Selecione responsáveis para ações em massa">
+        <Button variant="outline" disabled={!ks.length || busy} onClick={() => confirmarLeitura(ks)}><CheckCircle2 size={15} /> Confirmar leitura da semana</Button>
         <Button variant="outline" disabled={!ks.length || busy} onClick={() => trocar(ks)}><Repeat size={15} /> Solicitar troca</Button>
         <Button variant="outline" disabled={!ks.length || busy} onClick={() => setUsuario({ ids: idsDe(ks), titulo: 'Substituir usuário' })}><UserRound size={15} /> Substituir usuário</Button>
         <Button disabled={!ks.length || busy} onClick={() => devolver(ks)}><Undo2 size={15} /> Solicitar devolução</Button>
@@ -155,12 +157,13 @@ function Responsaveis({ api }) {
         {lista === null ? <Empty>Carregando…</Empty> : !vis.length ? <Empty>Nenhum responsável encontrado.</Empty> : (
           <table className="table eq-table" style={{ minWidth: 1000 }}>
             <thead><tr><th><input type="checkbox" checked={todos} onChange={(e) => marcarTodos(vis.map((g) => g.k), e.target.checked)} aria-label="Selecionar todos" /></th>
-              <th>Responsável</th><th>Projeto</th><th>Superior</th><th>Base</th><th>Equipamentos</th><th className="num">Qtd</th><th>Início</th><th>Fim</th><th>Status</th><th /></tr></thead>
+              <th>Responsável</th><th>Projeto</th><th>Superior</th><th>Base</th><th>Equipamentos</th><th className="num">Qtd</th><th>Início</th><th>Fim</th><th>Status</th><th>Leitura da semana</th><th /></tr></thead>
             <tbody>
               {vis.map((g) => {
                 const pend = g.eqs.some((e) => e.status === 'devolucao_pendente');
                 const inicio = g.eqs.map((e) => e.inicio).filter(Boolean).sort()[0];
                 const fim = g.eqs.map((e) => e.fim).filter(Boolean).sort().pop();
+                const lidos = g.eqs.filter((e) => e.leitura_semana).length;
                 return (
                   <tr key={g.k} className={sel.has(g.k) ? 'eq-sel' : ''}>
                     <td><input type="checkbox" checked={sel.has(g.k)} onChange={() => alternar(g.k)} aria-label={`Selecionar ${g.nome || 'equipamento'}`} /></td>
@@ -169,6 +172,11 @@ function Responsaveis({ api }) {
                     <td className="small">{g.eqs.map((e) => <div key={e.id}>{e.modelo} ({e.patrimonio})</div>)}</td>
                     <td className="num">{g.eqs.length}</td><td>{fmtDate(inicio)}</td><td>{fmtDate(fim)}</td>
                     <td><Status s={pend ? 'devolucao_pendente' : 'em_uso'} label={pend ? 'Devolução pendente' : 'Em uso'} /></td>
+                    <td>
+                      {lidos === g.eqs.length
+                        ? <Badge tone="success">Lido · {fmtDateTime(g.eqs.map((e) => e.leitura_semana).filter(Boolean).sort().pop())}</Badge>
+                        : <Badge tone="warning">Pendente ({lidos}/{g.eqs.length})</Badge>}
+                    </td>
                     <td className="eq-acoes">
                       <Button variant="outline" className="btn-sm" onClick={() => setUsuario({ ids: idsDe([g.k]), titulo: g.nome ? 'Substituir usuário' : 'Adicionar usuário' })}>{g.nome ? 'Substituir' : 'Adicionar usuário'}</Button>
                       <Button variant="outline" className="btn-sm" onClick={() => devolver([g.k])} disabled={pend || busy}>Devolver</Button>
@@ -181,7 +189,7 @@ function Responsaveis({ api }) {
         )}
       </Card>
       {usuario && (
-        <UsuarioModal projetos={cfg?.projetos} titulo={usuario.titulo} ok="Salvar" onClose={() => setUsuario(null)}
+        <UsuarioModal projetos={cfg?.projetos} colaboradores={cfg?.colaboradores} titulo={usuario.titulo} ok="Salvar" onClose={() => setUsuario(null)}
           onSalvar={async (f) => { const r = await api.post('/responsaveis/usuario', { ...f, ids: usuario.ids }); limpar(); load(); return r; }} />
       )}
     </>
