@@ -373,21 +373,19 @@ export default {
       return { solicitacao: s, ...(await vinc.doPedido(db, req.user.id, s.id)) };
     }));
 
-    // destinos: [{ id: equipamento, auditor_id | nome | nenhum (fica comigo) }]; um termo por pessoa
-    r.post('/solicitacoes/:id/auditores', sol, h(async (req, t) => {
-      const s = await minha(t, req, req.params.id, true);
-      const destinos = (Array.isArray(req.body?.destinos) ? req.body.destinos : []).slice(0, 500);
-      const doPedido = new Set((await t.all('SELECT id FROM equipamentos_itens WHERE solicitacao_id = ?', s.id)).map((x) => x.id));
+    /** destinos: [{ id: equipamento, auditor_id | nome | nenhum (fica comigo) }]; um termo por pessoa. */
+    async function anexarDestinos(t, req, lista_, permitidos, naoAchou) {
+      const destinos = (Array.isArray(lista_) ? lista_ : []).slice(0, 500);
       const grupos = new Map();
       for (const x of destinos) {
         const id = Number(x?.id) || 0, auditorId = Number(x?.auditor_id) || 0, nome = auditorId ? null : txt(x?.nome, 120);
-        if (!doPedido.has(id)) throw new RuleError('Equipamento não encontrado nesta solicitação.', 404);
+        if (!permitidos.has(id)) throw new RuleError(naoAchou, 404);
         const k = `${auditorId}:${(nome || '').toLowerCase()}`;
         if (!grupos.has(k)) grupos.set(k, { auditorId, nome, so: [] });
         grupos.get(k).so.push(id);
       }
       if (!grupos.size) throw new RuleError('Nada para anexar.');
-      // valida as pessoas antes de mover: um nome deixa de ser "responsável" quando o último item sai dele
+      // as pessoas (por nome) primeiro: um nome deixa de ser "responsável" quando o último item sai dele
       const ordem = [...grupos.values()].sort((a, b) => Number(!a.nome) - Number(!b.nome));
       const termos = [];
       let alterados = 0;
@@ -396,9 +394,20 @@ export default {
         alterados += out.alterados;
         termos.push(...out.termos);
       }
-      req.alvo = s.codigo;
       return { alterados, termos };
+    }
+    const idsDe = async (t, onde, valor) => new Set((await t.all(`SELECT id FROM equipamentos_itens WHERE ${onde} = ?`, valor)).map((x) => x.id));
+
+    r.post('/solicitacoes/:id/auditores', sol, h(async (req, t) => {
+      const s = await minha(t, req, req.params.id, true);
+      req.alvo = s.codigo;
+      return anexarDestinos(t, req, req.body?.destinos, await idsDe(t, 'solicitacao_id', s.id), 'Equipamento não encontrado nesta solicitação.');
     }));
+
+    // ---- Meus equipamentos: o estoque do líder, com quem está cada item
+    r.get('/meus-equipamentos', sol, ler(async (req) => vinc.meusEquipamentos(db, req.user.id)));
+    r.post('/meus-equipamentos/anexar', sol, h(async (req, t) => anexarDestinos(t, req, req.body?.destinos,
+      await idsDe(t, 'solicitante_id', req.user.id), 'Equipamento não encontrado.')));
 
     // pacote: um termo para cada pessoa com equipamento (do pedido informado, ou de tudo do líder)
     r.post('/pacote-termos', sol, h(async (req, t) => {
@@ -425,7 +434,8 @@ export default {
     r.post('/termos', sol, h(async (req, t) => {
       const liderId = isCentral(req) && Number(req.body?.lider_id) ? Number(req.body.lider_id) : req.user.id;
       const auditorId = Number(req.body?.auditor_id) || null;
-      const termo = await vinc.emitir(t, liderId, auditorId, req.user, auditorId ? null : txt(req.body?.nome, 120));
+      const estoque = !!req.body?.estoque; // termo do líder com o estoque inteiro
+      const termo = await vinc.emitir(t, liderId, estoque ? null : auditorId, req.user, estoque || auditorId ? null : txt(req.body?.nome, 120), estoque);
       if (!termo) throw new RuleError('Não há equipamentos com essa pessoa para gerar o termo.');
       req.alvo = `${termo.numero} · ${termo.nome}`;
       return termo;

@@ -17,6 +17,8 @@ const numeros = (v) => v.map(Number).filter(Number.isInteger).join(',') || '0';
 // só entra no termo o e-mail da empresa; e-mail pessoal do banco de candidatos não sai
 const corporativo = (email) => (/@([\w-]+\.)*qima(\.[a-z]+)+$/i.test(email || '') ? email : '');
 
+const tipoDe = (auditorId, nome, estoque) => (auditorId ? 'auditor' : nome ? 'pessoa' : estoque ? 'estoque' : 'lider');
+
 const detalheDe = (a) => [a.funcao, a.cidade].filter(Boolean).join(' · ');
 
 const doTermo = (e) => ({
@@ -52,9 +54,10 @@ export function criarVinculos({ auditoresDoLider }) {
   /**
    * Retrato do termo de uma pessoa hoje; null se ela não estiver com nenhum equipamento.
    * auditorId: auditor da Hierarquia · nome: outra pessoa (só o nome sai no termo) · nenhum dos dois: o líder.
+   * estoque: termo do líder com tudo o que está sob a responsabilidade dele, dizendo com quem está cada item.
    */
-  async function retrato(t, lider, itens, auditorId, nome) {
-    const meus = itens.filter((e) => (auditorId ? e.auditor_id === auditorId : nome ? deOutro(e, lider) && igual(e.colaborador, nome) : comLider(e, lider)));
+  async function retrato(t, lider, itens, auditorId, nome, estoque = false) {
+    const meus = estoque ? itens : itens.filter((e) => (auditorId ? e.auditor_id === auditorId : nome ? deOutro(e, lider) && igual(e.colaborador, nome) : comLider(e, lider)));
     if (!meus.length) return null;
     let p = null;
     if (auditorId) p = await t.get('SELECT nome, email, funcao, cidade FROM contratacao_banco WHERE id = ?', auditorId);
@@ -62,7 +65,7 @@ export function criarVinculos({ auditoresDoLider }) {
     if (auditorId && !p) return null;
     const base = await t.get('SELECT base FROM equipamentos_itens WHERE id = ?', meus[0].id);
     return {
-      tipo: auditorId ? 'auditor' : nome ? 'pessoa' : 'lider',
+      tipo: tipoDe(auditorId, nome, estoque),
       local: p?.cidade || base?.base || '',
       lider: lider.name,
       pessoa: {
@@ -70,23 +73,23 @@ export function criarVinculos({ auditoresDoLider }) {
         email: auditorId ? corporativo(p.email) : nome ? '' : lider.email,
         cargo: p?.funcao || '', unidade: p?.cidade || '',
       },
-      itens: meus.map(doTermo),
+      itens: meus.map((e) => (estoque ? { ...doTermo(e), com: comLider(e, lider) ? '' : e.colaborador } : doTermo(e))),
     };
   }
 
-  const ultimo = (t, liderId, auditorId, nome) => t.get(`SELECT id, numero, nome, chave, created_at FROM equipamentos_termos
-    WHERE lider_id = ? AND auditor_id IS NOT DISTINCT FROM ?::int AND (dados->>'tipo' = 'pessoa') = (?::text IS NOT NULL)
-      AND (?::text IS NULL OR lower(nome) = lower(?::text)) ORDER BY id DESC LIMIT 1`, liderId, auditorId, nome, nome, nome);
+  const ultimo = (t, liderId, auditorId, nome, estoque = false) => t.get(`SELECT id, numero, nome, chave, created_at FROM equipamentos_termos
+    WHERE lider_id = ? AND auditor_id IS NOT DISTINCT FROM ?::int AND dados->>'tipo' = ?
+      AND (?::text IS NULL OR lower(nome) = lower(?::text)) ORDER BY id DESC LIMIT 1`, liderId, auditorId, tipoDe(auditorId, nome, estoque), nome, nome);
   const resumo = (x) => ({ id: x.id, numero: x.numero, nome: x.nome, created_at: x.created_at });
 
   /** Emite o termo; se nada mudou desde o último dessa pessoa, devolve o mesmo (mesmo número para assinar). */
-  async function emitir(t, liderId, auditorId, user, nome = null) {
+  async function emitir(t, liderId, auditorId, user, nome = null, estoque = false) {
     const lider = await conta(t, liderId);
     if (!lider) return null;
-    const dados = await retrato(t, lider, await doLider(t, liderId), auditorId, nome);
+    const dados = await retrato(t, lider, await doLider(t, liderId), auditorId, nome, estoque);
     if (!dados) return null;
     const chave = JSON.stringify(dados);
-    const anterior = await ultimo(t, liderId, auditorId, nome);
+    const anterior = await ultimo(t, liderId, auditorId, nome, estoque);
     if (anterior?.chave === chave) return resumo(anterior);
     const novo = await t.get(`INSERT INTO equipamentos_termos (lider_id, auditor_id, nome, dados, chave, criado_por, criado_por_nome)
       VALUES (?, ?, ?, ?::text::jsonb, ?, ?, ?) RETURNING id`, liderId, auditorId, dados.pessoa.nome, chave, chave, user.id, user.name);
@@ -122,22 +125,38 @@ export function criarVinculos({ auditoresDoLider }) {
     }
   }
 
-  /** Equipamentos de um pedido do líder e todos os responsáveis dele (ele, auditores e outras pessoas). */
-  async function doPedido(t, liderId, solicitacaoId) {
-    const p = await painel(t, liderId);
-    const itens = await t.all(`SELECT ${COLS} FROM equipamentos_itens WHERE solicitacao_id = ? AND solicitante_id = ? ORDER BY tipo, patrimonio`, solicitacaoId, liderId);
-    const meus = new Set(p.comigo.itens.map((e) => e.id));
+  /** O líder e todos os responsáveis dele (auditores e outras pessoas), para as caixas de escolha. */
+  function responsaveisDe(p) {
     const pessoa = (chave, tipo, nome, x, extra = {}) => ({ chave, tipo, nome, qtd: x.itens.length, termo: x.termo, ...extra });
+    const detalhe = (id) => { const a = p.disponiveis.find((x) => x.id === id); return a ? detalheDe(a) : ''; };
     return {
-      itens: itens.map((e) => ({ ...e, com: e.auditor_id ? `a:${e.auditor_id}` : meus.has(e.id) ? '' : `p:${e.colaborador}`.toLowerCase() })),
       responsaveis: [
         pessoa('', 'lider', p.lider.nome, p.comigo),
-        ...p.auditores.map((a) => pessoa(`a:${a.id}`, 'auditor', a.nome, a, { auditor_id: a.id, ...p.disponiveis.find((x) => x.id === a.id) && { detalhe: detalheDe(p.disponiveis.find((x) => x.id === a.id)) } })),
+        ...p.auditores.map((a) => pessoa(`a:${a.id}`, 'auditor', a.nome, a, { auditor_id: a.id, detalhe: detalhe(a.id) })),
         ...p.pessoas.map((x) => pessoa(`p:${x.nome}`.toLowerCase(), 'pessoa', x.nome, x)),
       ],
       tem_auditores: p.disponiveis.length > 0,
       sem_equipamento: p.disponiveis.filter((a) => !p.auditores.some((x) => x.id === a.id)).map((a) => ({ chave: `a:${a.id}`, auditor_id: a.id, tipo: 'auditor', nome: a.nome, detalhe: detalheDe(a) })),
     };
+  }
+
+  /** Chave de com quem está o equipamento: '' líder · a:ID auditor · p:nome outra pessoa. */
+  const comQuem = (e, meus) => (e.auditor_id ? `a:${e.auditor_id}` : meus.has(e.id) ? '' : `p:${e.colaborador}`.toLowerCase());
+
+  /** Equipamentos de um pedido do líder e todos os responsáveis dele. */
+  async function doPedido(t, liderId, solicitacaoId) {
+    const p = await painel(t, liderId);
+    const itens = await t.all(`SELECT ${COLS} FROM equipamentos_itens WHERE solicitacao_id = ? AND solicitante_id = ? ORDER BY tipo, patrimonio`, solicitacaoId, liderId);
+    const meus = new Set(p.comigo.itens.map((e) => e.id));
+    return { itens: itens.map((e) => ({ ...e, com: comQuem(e, meus) })), ...responsaveisDe(p) };
+  }
+
+  /** Estoque do líder: tudo o que está sob a responsabilidade dele, anexado ou não a alguém. */
+  async function meusEquipamentos(t, liderId) {
+    const p = await painel(t, liderId);
+    const meus = new Set(p.comigo.itens.map((e) => e.id));
+    const itens = (await doLider(t, liderId)).map((e) => ({ ...e, com: comQuem(e, meus) }));
+    return { itens, ...responsaveisDe(p), estoque: p.estoque, termos: p.termos };
   }
 
   /** Líder identificado pelo nome do responsável: um líder da hierarquia, ou o único líder desse auditor. */
@@ -193,9 +212,9 @@ export function criarVinculos({ auditoresDoLider }) {
     const lider = await conta(t, liderId);
     if (!lider) return { lider: null, comigo: { itens: [] }, auditores: [], outros: [], pessoas: [], disponiveis: [], termos: [] };
     const itens = await doLider(t, liderId);
-    const situacao = async (auditorId, nome = null) => {
-      const dados = await retrato(t, lider, itens, auditorId, nome);
-      const x = dados ? await ultimo(t, liderId, auditorId, nome) : null;
+    const situacao = async (auditorId, nome = null, estoque = false) => {
+      const dados = await retrato(t, lider, itens, auditorId, nome, estoque);
+      const x = dados ? await ultimo(t, liderId, auditorId, nome, estoque) : null;
       return x && x.chave === JSON.stringify(dados) ? resumo(x) : null; // só o termo que ainda bate com o que a pessoa tem
     };
     // todos os auditores da Hierarquia (mesmo sem equipamento) e quem ainda tem equipamento, mesmo que já tenha saído dela.
@@ -219,10 +238,11 @@ export function criarVinculos({ auditoresDoLider }) {
       auditores: auditores.sort((a, b) => String(a.nome).localeCompare(String(b.nome), 'pt-BR')),
       outros: itens.filter((e) => deOutro(e, lider)),
       pessoas,
+      estoque: await situacao(null, null, true),
       disponiveis,
       termos: await t.all('SELECT id, numero, nome, created_at FROM equipamentos_termos WHERE lider_id = ? ORDER BY id DESC LIMIT 20', liderId),
     };
   }
 
-  return { lideres, auditoresDisponiveis, emitir, emitirTodos, ligarAuditores, sincronizar, painel, doPedido };
+  return { lideres, auditoresDisponiveis, emitir, emitirTodos, ligarAuditores, sincronizar, painel, doPedido, meusEquipamentos };
 }

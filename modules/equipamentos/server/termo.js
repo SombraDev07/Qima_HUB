@@ -140,9 +140,12 @@ export async function gerarPdf({ numero, emitidoEm, tipo, local, lider, pessoa, 
   direita(`${numero} · ${local ? `${local}, ` : ''}${dataExtenso(emitidoEm)}`, y - 22, normal, 8.5, CINZA);
   y -= Math.max(lh, 24) + 2;
 
+  // termo do estoque: diz com quem está cada item
+  const onde = (e) => (tipo === 'estoque' ? `Com: ${e.com || `${pessoa.nome} (líder)`}` : '');
+
   titulo('DADOS DO COLABORADOR', 60);
   campos([['Nome completo', pessoa.nome], ['E-mail corporativo', pessoa.email], ['Cargo', pessoa.cargo], ['Admissão', ''],
-    ['Unidade / grupo', pessoa.unidade], ['ID', ''], ...(tipo === 'lider' ? [] : [['Líder responsável', lider]]), ...(tipo === 'auditor' ? [['Função no termo', 'Auditor(a)']] : [])]);
+    ['Unidade / grupo', pessoa.unidade], ['ID', ''], ...(tipo === 'auditor' || tipo === 'pessoa' ? [['Líder responsável', lider]] : []), ...(tipo === 'auditor' ? [['Função no termo', 'Auditor(a)']] : [])]);
 
   // ---------------------------------------------------------------- equipamentos e periféricos
   const principais = itens.filter((e) => e.tipo !== 'Monitor');
@@ -151,15 +154,15 @@ export async function gerarPdf({ numero, emitidoEm, tipo, local, lider, pessoa, 
     tabela([{ t: 'Tipo', w: 0.17 }, { t: 'Modelo', w: 0.35 }, { t: 'Patrimônio (ID)', w: 0.23 }, { t: 'Nº de série / IMEI', w: 0.25 }],
       principais.map((e) => ({
         c: [e.tipo, e.modelo, e.patrimonio, e.serie],
-        extra: e.tipo === 'Notebook'
+        extra: [onde(e), e.tipo === 'Notebook'
           ? `Hostname: ${e.hostname || '________'}   ·   Sistema operacional: ${e.so || '________'}   ·   MAC: ${e.mac || '________'}   ·   Status no Datto: ${e.datto || '________'}`
-          : null,
+          : ''].filter(Boolean).join('   ·   ') || null,
       })));
   }
   const perifericos = [
     ...itens.filter((e) => e.headset).map((e) => ({ c: ['Headset', e.headset, e.patrimonio] })),
     ...itens.filter((e) => e.kit).map((e) => ({ c: ['Kit teclado e mouse sem fio', e.kit, e.patrimonio] })),
-    ...itens.filter((e) => e.tipo === 'Monitor').map((e) => ({ c: ['Monitor', `${e.modelo}${e.serie ? ` · série ${e.serie}` : ''}`, e.patrimonio] })),
+    ...itens.filter((e) => e.tipo === 'Monitor').map((e) => ({ c: ['Monitor', `${e.modelo}${e.serie ? ` · série ${e.serie}` : ''}`, e.patrimonio], extra: onde(e) || null })),
   ];
   if (perifericos.length) {
     titulo('PERIFÉRICOS ENTREGUES');

@@ -76,12 +76,11 @@ button.eq-kpi:hover { border-color: #0c303e; }
 .eq-perif { display: grid; grid-template-columns: 220px 1fr; gap: 10px; align-items: center; min-height: 38px; margin-bottom: 8px; font-size: 14px; }
 @media (max-width: 640px) { .eq-perif { grid-template-columns: 1fr; } }
 
-/* painel do líder, ao lado das solicitações */
-.eq-lado { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
-@media (max-width: 1200px) { .eq-lado { grid-template-columns: minmax(0, 1fr); } }
-.eq-lado .eq-table th, .eq-lado .eq-table td { padding-left: 9px; padding-right: 9px; }
-.eq-lado .eq-acoes { white-space: normal; min-width: 130px; }
-.eq-lado .eq-acoes > * { margin: 2px 0 2px 6px; }
+/* estoque do líder (aba Meus equipamentos) e consulta do Administrativo */
+.eq-com { min-width: 200px; max-width: 300px; }
+.eq-barra-acoes .eq-destino { width: auto; max-width: 320px; }
+.eq-termos { margin-top: 14px; }
+.eq-termos summary { cursor: pointer; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 .eq-painel { display: grid; gap: 14px; padding: 14px; }
 .eq-painel h3 { margin: 0; font-size: 14px; color: #0c303e; }
 .eq-painel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
@@ -89,9 +88,5 @@ button.eq-kpi:hover { border-color: #0c303e; }
 .eq-painel summary { cursor: pointer; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 .eq-ps-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .eq-pi { display: flex; gap: 9px; align-items: flex-start; background: #f4f6f8; border-radius: 8px; padding: 7px 10px; font-size: 13.5px; overflow-wrap: anywhere; }
-.eq-pi > input { margin-top: 3px; }
-.eq-pi > .eq-ico { flex: none; order: 2; margin: 0 0 0 auto; }
 .eq-peca { color: #0c303e; }
 .eq-aud { border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: grid; gap: 8px; }
-.eq-passar { display: grid; gap: 8px; }
-.eq-passar select { width: 100%; min-width: 0; }

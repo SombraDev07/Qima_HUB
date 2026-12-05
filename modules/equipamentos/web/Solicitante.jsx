@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Route, Routes } from 'react-router-dom';
 import { FileText, Files, Plus, Send, Repeat, Undo2, Pencil, Trash2, UserRound, CheckCircle2, PackageOpen } from 'lucide-react';
 import { Badge, Button, Card, Empty, FiltroSelect, PageHeader, fmtDate, fmtDateTime, norm, useAction, useConfirm } from '@hub';
-import PainelLider from './Painel.jsx';
+import MeusEquipamentos from './MeusEquipamentos.jsx';
 import PedidoEquipamentos from './Pedido.jsx';
 import { avisoPacote, baixarPacote } from './pacote.js';
 import { Barra, Kpi, PedidoModal, Status, UsuarioModal, dash, qtdTipo, useSelecao } from './shared.jsx';
@@ -54,8 +54,6 @@ function Solicitacoes({ api }) {
           <Button variant="outline" onClick={enviar} disabled={busy || !rascunhos.length}><Send size={15} /> Enviar {rascunhos.length} solicitação(ões)</Button>
           <Button onClick={() => setModal('nova')} disabled={!cfg}><Plus size={16} /> Adicionar</Button>
         </>} />
-      <div className="eq-lado">
-      <div>
       <div className="eq-kpis">
         {KPIS.map((k) => <Kpi key={k} rotulo={cfg?.status_req[k] || k} valor={all.filter((s) => s.status === k).length} ativo={status === k} onClick={() => setStatus(status === k ? '' : k)} />)}
       </div>
@@ -93,9 +91,6 @@ function Solicitacoes({ api }) {
           </table>
         )}
       </Card>
-      </div>
-      <PainelLider api={api} versao={lista} onMudou={load} />
-      </div>
       {aberto && <PedidoEquipamentos api={api} id={aberto} onClose={() => setAberto(null)} onMudou={load} />}
       {modal && cfg && (
         <PedidoModal cfg={cfg} semColaborador inicial={modal === 'nova' ? null : modal} onClose={() => setModal(null)}
@@ -209,6 +204,7 @@ export default function Solicitante(props) {
   return (
     <Routes>
       <Route index element={<Solicitacoes {...props} />} />
+      <Route path="meus-equipamentos" element={<MeusEquipamentos {...props} />} />
       <Route path="responsaveis" element={<Responsaveis {...props} />} />
     </Routes>
   );
