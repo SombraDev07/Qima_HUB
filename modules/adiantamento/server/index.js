@@ -123,7 +123,7 @@ export default {
     r.get('/auditores', sol, ler(async (req) => {
       const visiveis = await idsVisiveis(req);
       const filtro = visiveis === null ? '' : ` AND id IN (${ids(visiveis)})`;
-      return db.all(`SELECT id, nome, email FROM contratacao_banco WHERE funcao = 'Auditor' AND demitido = FALSE${filtro} ORDER BY nome`);
+      return db.all(`SELECT id, nome FROM contratacao_banco WHERE funcao = 'Auditor' AND demitido = FALSE${filtro} ORDER BY nome`);
     }));
 
     /** Pessoas que já passaram pela 1ª solicitação (aprovada pelo RH) — só essas aceitam a 2ª em diante.
