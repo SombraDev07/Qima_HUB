@@ -64,6 +64,12 @@ button.eq-kpi:hover { border-color: #0c303e; }
 .eq-hist { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .eq-hist li { border-left: 3px solid #0c303e; padding: 2px 0 2px 10px; }
 
+/* equipamentos recebidos num pedido do líder */
+.eq-receb { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 280px); gap: 10px; align-items: center; background: #f4f6f8; border-radius: 8px; padding: 9px 12px; font-size: 14px; }
+.eq-receb select { width: 100%; min-width: 0; }
+.eq-receb > .eq-st { justify-self: end; }
+@media (max-width: 640px) { .eq-receb { grid-template-columns: minmax(0, 1fr); } }
+
 /* periféricos no cadastro do notebook */
 .eq-perif { display: grid; grid-template-columns: 220px 1fr; gap: 10px; align-items: center; min-height: 38px; margin-bottom: 8px; font-size: 14px; }
 @media (max-width: 640px) { .eq-perif { grid-template-columns: 1fr; } }

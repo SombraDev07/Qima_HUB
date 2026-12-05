@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Route, Routes } from 'react-router-dom';
-import { Plus, Send, Repeat, Undo2, Pencil, Trash2, UserRound, CheckCircle2 } from 'lucide-react';
-import { Badge, Button, Card, Empty, FiltroSelect, PageHeader, fmtDate, fmtDateTime, norm, useAction, useConfirm, usePrompt } from '@hub';
+import { Plus, Send, Repeat, Undo2, Pencil, Trash2, UserRound, CheckCircle2, PackageOpen } from 'lucide-react';
+import { Badge, Button, Card, Empty, FiltroSelect, PageHeader, fmtDate, fmtDateTime, norm, useAction, useConfirm } from '@hub';
 import PainelLider from './Painel.jsx';
+import PedidoEquipamentos from './Pedido.jsx';
 import { Barra, Kpi, PedidoModal, Status, UsuarioModal, dash, qtdTipo, useSelecao } from './shared.jsx';
 
 const KPIS = ['rascunho', 'enviado', 'reservado', 'em_uso', 'devolucao_pendente'];
@@ -23,22 +24,18 @@ function Solicitacoes({ api }) {
   const [modal, setModal] = useState(null); // 'nova' | solicitação em edição
   const [run, busy] = useAction();
   const confirmar = useConfirm();
-  const perguntar = usePrompt();
+  const [aberto, setAberto] = useState(null); // id do pedido aberto para anexar aos auditores
   const load = () => api.get('/minhas').then(setLista);
   useEffect(() => { load(); }, []);
   const all = lista || [];
   const rascunhos = all.filter((s) => s.status === 'rascunho');
-  const vis = useMemo(() => all.filter((s) => (!busca || norm(`${s.codigo} ${s.projeto} ${s.base} ${s.colaborador || ''}`).includes(norm(busca)))
+  const vis = useMemo(() => all.filter((s) => (!busca || norm(`${s.codigo} ${s.projeto} ${s.base} ${s.com_quem || s.colaborador || ''}`).includes(norm(busca)))
     && (!status || s.status === status) && (!tipo || s.itens.some((i) => i.tipo === tipo))), [all, busca, status, tipo]);
   const acao = async (fn, ok) => { if (await run(fn, ok)) load(); };
 
   const enviar = async () => {
     if (!await confirmar({ titulo: `Enviar ${rascunhos.length} solicitação(ões)?`, mensagem: 'Elas seguem para o Administrativo, que reserva os equipamentos.', confirmar: 'Enviar' })) return;
     acao(() => api.post('/solicitacoes/enviar'), (r) => `${r.enviadas} solicitação(ões) enviada(s) ao Administrativo`);
-  };
-  const colaborador = async (s) => {
-    const nome = await perguntar({ titulo: `Colaborador de ${s.codigo}`, label: 'Nome completo', obrigatorio: true, valor: s.colaborador || '' });
-    if (nome) acao(() => api.post('/solicitacoes/substituir', { ids: [s.id], nome: nome.split('\n')[0] }), 'Colaborador atualizado');
   };
   const excluir = async (s) => {
     if (await confirmar({ titulo: `Excluir ${s.codigo}?`, mensagem: 'O rascunho será apagado.', confirmar: 'Excluir', perigo: true })) acao(() => api.post(`/solicitacoes/${s.id}/excluir`), 'Rascunho excluído');
@@ -62,20 +59,20 @@ function Solicitacoes({ api }) {
         {KPIS.map((k) => <Kpi key={k} rotulo={cfg?.status_req[k] || k} valor={all.filter((s) => s.status === k).length} ativo={status === k} onClick={() => setStatus(status === k ? '' : k)} />)}
       </div>
       <div className="eq-filtros">
-        <label className="kit-filtro eq-busca"><span>Buscar</span><input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Código, projeto, base ou colaborador" /></label>
+        <label className="kit-filtro eq-busca"><span>Buscar</span><input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Código, projeto, base ou quem está com o equipamento" /></label>
         <FiltroSelect label="Status" value={status} onChange={setStatus} options={KPIS.map((k) => ({ value: k, label: cfg?.status_req[k] || k }))} />
         <FiltroSelect label="Tipo" value={tipo} onChange={setTipo} options={cfg?.tipos || []} />
       </div>
       <Card className="eq-card-tabela">
         {lista === null || !cfg ? <Empty>Carregando…</Empty> : !vis.length ? <Empty>Nenhuma solicitação encontrada.</Empty> : (
           <table className="table eq-table" style={{ minWidth: 1100 }}>
-            <thead><tr><th>Código</th><th>Colaborador</th><th>Projeto</th><th>Base</th><th>Retirada</th><th>Devolução</th>
+            <thead><tr><th>Código</th><th>Com quem</th><th>Projeto</th><th>Base</th><th>Retirada</th><th>Devolução</th>
               {cfg.tipos.map((t) => <th key={t} className="num">{t === 'Chip telefônico' ? 'Chip' : t}</th>)}<th>Status</th><th /></tr></thead>
             <tbody>
               {vis.map((s) => (
                 <tr key={s.id}>
                   <td className="cell-strong">{s.codigo}</td>
-                  <td>{dash(s.colaborador)}</td>
+                  <td>{dash(s.com_quem || s.colaborador)}</td>
                   <td>{s.projeto}</td>
                   <td>{s.base}</td>
                   <td>{fmtDate(s.retirada)}</td>
@@ -85,7 +82,7 @@ function Solicitacoes({ api }) {
                   <td className="eq-acoes">
                     {s.status === 'rascunho' && <Button variant="outline" className="btn-sm" onClick={() => setModal(s)}><Pencil size={13} /> Editar</Button>}
                     {s.status === 'rascunho' && <Button variant="outline" className="btn-sm" onClick={() => excluir(s)} aria-label="Excluir"><Trash2 size={13} /></Button>}
-                    {s.status !== 'devolvido' && <Button variant="outline" className="btn-sm" onClick={() => colaborador(s)}><UserRound size={13} /> Colaborador</Button>}
+                    {!['rascunho', 'devolvido'].includes(s.status) && <Button className="btn-sm" onClick={() => setAberto(s.id)}><PackageOpen size={13} /> Abrir</Button>}
                     <Button variant="outline" className="btn-sm" onClick={() => acao(() => api.post('/solicitacoes/troca', { ids: [s.id] }), 'Troca criada como rascunho')}><Repeat size={13} /> Trocar</Button>
                     {s.status === 'em_uso' && <Button variant="outline" className="btn-sm" onClick={() => devolver(s)}><Undo2 size={13} /> Devolver</Button>}
                   </td>
@@ -98,8 +95,9 @@ function Solicitacoes({ api }) {
       </div>
       <PainelLider api={api} versao={lista} onMudou={load} />
       </div>
+      {aberto && <PedidoEquipamentos api={api} id={aberto} onClose={() => setAberto(null)} onMudou={load} />}
       {modal && cfg && (
-        <PedidoModal cfg={cfg} inicial={modal === 'nova' ? null : modal} onClose={() => setModal(null)}
+        <PedidoModal cfg={cfg} semColaborador inicial={modal === 'nova' ? null : modal} onClose={() => setModal(null)}
           onSalvar={async (f) => { const r = modal === 'nova' ? await api.post('/solicitacoes', f) : await api.put(`/solicitacoes/${modal.id}`, f); load(); return r; }} />
       )}
     </>

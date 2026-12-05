@@ -22,6 +22,17 @@ const CLAUSULAS = [
 const dataExtenso = (quando) => new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: 'long', year: 'numeric' })
   .format(new Date(quando ? `${String(quando).slice(0, 19).replace(' ', 'T')}Z` : Date.now()));
 
+/** Pacote: vários termos num PDF só, cada um começando em página nova. */
+export async function juntarPdfs(pdfs) {
+  const doc = await PDFDocument.create();
+  doc.setTitle('Termos de responsabilidade');
+  for (const bytes of pdfs) {
+    const origem = await PDFDocument.load(bytes);
+    for (const pagina of await doc.copyPages(origem, origem.getPageIndices())) doc.addPage(pagina);
+  }
+  return doc.save();
+}
+
 export async function gerarPdf({ numero, emitidoEm, tipo, local, lider, pessoa, itens }) {
   const doc = await PDFDocument.create();
   doc.setTitle(`Termo de responsabilidade ${numero}`);

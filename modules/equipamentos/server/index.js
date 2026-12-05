@@ -6,7 +6,7 @@
 // Banco: Postgres (assíncrono). Dentro de uma transação (rotas com "h") use sempre o "t".
 import migrations from './migrations.js';
 import relatorio from './relatorio.js';
-import { gerarPdf } from './termo.js';
+import { gerarPdf, juntarPdfs } from './termo.js';
 import { criarVinculos } from './vinculos.js';
 import {
   RuleError, TIPOS, BASES, STATUS_EQ, STATUS_REQ, VALOR_MAX, isDate, hoje, domingoDaSemana, txt, txtLivre, dataOuNula, esc, codigoSolicitacao,
@@ -20,7 +20,8 @@ const SOLIC = `
   SELECT s.*,
     COALESCE((SELECT json_agg(json_build_object('tipo', i.tipo, 'qtd', i.qtd, 'motivo', i.motivo) ORDER BY i.id)
       FROM equipamentos_solicitacao_itens i WHERE i.solicitacao_id = s.id), '[]'::json) AS itens,
-    (SELECT COUNT(*) FROM equipamentos_itens e WHERE e.solicitacao_id = s.id) AS anexados
+    (SELECT COUNT(*) FROM equipamentos_itens e WHERE e.solicitacao_id = s.id) AS anexados,
+    (SELECT string_agg(DISTINCT e.colaborador, ', ') FROM equipamentos_itens e WHERE e.solicitacao_id = s.id) AS com_quem
   FROM equipamentos_solicitacoes s`;
 const solic = (s) => ({ ...s, itens: json(s.itens), status_label: STATUS_REQ[s.status] || s.status, precisa: 0 });
 const comNecessidade = (s) => { const x = solic(s); x.precisa = Object.values(necessidades(x.itens)).reduce((a, b) => a + b, 0); return x; };
@@ -323,19 +324,17 @@ export default {
     // ---- painel do líder (o que está comigo e com cada auditor) e termos de responsabilidade
     r.get('/painel', sol, ler(async (req) => vinc.painel(db, req.user.id)));
 
-    // passa equipamentos a um auditor (gera o termo no nome dele) ou traz de volta (auditor_id vazio)
-    r.post('/painel/vincular', sol, h(async (req, t) => {
-      const so = ids(req.body?.ids);
+    /** Passa equipamentos do próprio líder a um auditor (gera o termo no nome dele) ou os traz de volta. */
+    async function vincularMeus(t, req, so, auditorId) {
       if (!so.length) throw new RuleError('Selecione os equipamentos.');
       const alvo = await t.all(`SELECT id, patrimonio FROM equipamentos_itens WHERE solicitante_id = ? AND status = 'em_uso' AND id IN (${lista(so)}) FOR UPDATE`, req.user.id);
       if (!alvo.length) throw new RuleError('Nenhum equipamento em uso selecionado.');
       const alvoIds = alvo.map((x) => x.id);
-      const auditorId = Number(req.body?.auditor_id) || 0;
-      req.alvo = alvo.map((x) => x.patrimonio).join(', ');
+      const patrimonios = alvo.map((x) => x.patrimonio).join(', ');
       if (!auditorId) {
         await t.run(`UPDATE equipamentos_itens SET colaborador = ?, auditor_id = NULL, inicio = ?, updated_at = now() WHERE id IN (${lista(alvoIds)})`, req.user.name, hoje());
         await historico(t, alvoIds, 'Voltou para o líder', `Com ${req.user.name}`, req.user);
-        return { alterados: alvo.length, termos: [] };
+        return { alterados: alvo.length, patrimonios, termos: [] };
       }
       const auditor = (await vinc.auditoresDisponiveis(t, req.user.id)).find((a) => a.id === auditorId);
       if (!auditor) throw new RuleError('Esse auditor não está disponível para você.', 403);
@@ -343,7 +342,53 @@ export default {
         auditor.nome, auditor.id, req.user.name, hoje());
       await historico(t, alvoIds, 'Passado a auditor', `${req.user.name} → ${auditor.nome}`, req.user);
       const termo = await vinc.emitir(t, req.user.id, auditor.id, req.user);
-      return { alterados: alvo.length, termos: termo ? [termo] : [] };
+      return { alterados: alvo.length, patrimonios, termos: termo ? [termo] : [] };
+    }
+
+    r.post('/painel/vincular', sol, h(async (req, t) => {
+      const { patrimonios, ...out } = await vincularMeus(t, req, ids(req.body?.ids), Number(req.body?.auditor_id) || 0);
+      req.alvo = patrimonios;
+      return out;
+    }));
+
+    // ---- o líder abre o próprio pedido e anexa a cada auditor os equipamentos que recebeu
+    r.get('/solicitacoes/:id/equipamentos', sol, ler(async (req) => {
+      const s = await minha(db, req, req.params.id);
+      return { solicitacao: s, ...(await vinc.doPedido(db, req.user.id, s.id)) };
+    }));
+
+    // destinos: [{ id: equipamento, auditor_id: pessoa ou vazio (fica comigo) }]; um termo por auditor
+    r.post('/solicitacoes/:id/auditores', sol, h(async (req, t) => {
+      const s = await minha(t, req, req.params.id, true);
+      const destinos = (Array.isArray(req.body?.destinos) ? req.body.destinos : []).slice(0, 500);
+      const doPedido = new Set((await t.all('SELECT id FROM equipamentos_itens WHERE solicitacao_id = ?', s.id)).map((x) => x.id));
+      const grupos = new Map();
+      for (const x of destinos) {
+        const id = Number(x?.id) || 0, auditorId = Number(x?.auditor_id) || 0;
+        if (!doPedido.has(id)) throw new RuleError('Equipamento não encontrado nesta solicitação.', 404);
+        if (!grupos.has(auditorId)) grupos.set(auditorId, []);
+        grupos.get(auditorId).push(id);
+      }
+      if (!grupos.size) throw new RuleError('Nada para anexar.');
+      const termos = [];
+      let alterados = 0;
+      for (const [auditorId, so] of grupos) {
+        const out = await vincularMeus(t, req, so, auditorId);
+        alterados += out.alterados;
+        termos.push(...out.termos);
+      }
+      req.alvo = s.codigo;
+      return { alterados, termos };
+    }));
+
+    // pacote: um termo para cada pessoa com equipamento (do pedido informado, ou de tudo do líder)
+    r.post('/pacote-termos', sol, h(async (req, t) => {
+      const liderId = isCentral(req) && Number(req.body?.lider_id) ? Number(req.body.lider_id) : req.user.id;
+      const solId = Number(req.body?.solicitacao_id) || null;
+      const out = await vinc.emitirTodos(t, liderId, req.user, solId);
+      if (!out.termos.length) throw new RuleError('Nenhum equipamento em uso com você ou com auditores para gerar termo.');
+      req.alvo = out.termos.map((x) => x.numero).join(', ');
+      return out;
     }));
 
     // emite (ou reaproveita, se nada mudou) o termo do líder ou de um auditor dele
@@ -355,15 +400,32 @@ export default {
       return termo;
     }));
 
-    r.get('/termos/:id/pdf', sol, ler(async (req, res) => {
-      const x = await db.get('SELECT numero, lider_id, nome, dados, created_at FROM equipamentos_termos WHERE id = ?', Number(req.params.id) || 0);
+    /** Termo que a pessoa pode ver (o líder só os dele; o Administrativo todos). */
+    async function termoVisivel(req, id) {
+      const x = await db.get('SELECT numero, lider_id, nome, dados, created_at FROM equipamentos_termos WHERE id = ?', Number(id) || 0);
       if (!x || (!isCentral(req) && x.lider_id !== req.user.id)) throw new RuleError('Termo não encontrado', 404);
-      const pdf = await gerarPdf({ numero: x.numero, emitidoEm: x.created_at, ...json(x.dados) });
-      const arquivo = `Termo-${x.numero}-${x.nome}`.normalize('NFD').replace(/[^\w-]+/g, '-');
+      return x;
+    }
+    const pdfDe = (x) => gerarPdf({ numero: x.numero, emitidoEm: x.created_at, ...json(x.dados) });
+    function enviarPdf(res, pdf, nome, modo) {
+      const arquivo = nome.normalize('NFD').replace(/[^\w-]+/g, '-');
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `inline; filename="${arquivo}.pdf"`);
+      res.setHeader('Content-Disposition', `${modo}; filename="${arquivo}.pdf"`);
       res.setHeader('Cache-Control', 'private, no-store');
       res.send(Buffer.from(pdf));
+    }
+
+    r.get('/termos/:id/pdf', sol, ler(async (req, res) => {
+      const x = await termoVisivel(req, req.params.id);
+      enviarPdf(res, await pdfDe(x), `Termo-${x.numero}-${x.nome}`, 'inline');
+    }));
+
+    r.get('/pacote-termos/pdf', sol, ler(async (req, res) => {
+      const so = ids(String(req.query.ids || '').split(','), 80);
+      if (!so.length) throw new RuleError('Informe os termos.');
+      const pdfs = [];
+      for (const id of so) pdfs.push(await pdfDe(await termoVisivel(req, id)));
+      enviarPdf(res, await juntarPdfs(pdfs), `Termos-${hoje()}`, 'attachment');
     }));
 
     // ============================================================ ADMINISTRATIVO (central)

@@ -1,9 +1,10 @@
 // Painel do líder: o que está com ele, o que ele passou a cada auditor e os termos de responsabilidade.
 // Usado ao lado das solicitações (Operação) e na janela "Termos" do Administrativo (somente consulta).
 import { useEffect, useState } from 'react';
-import { FileText, Undo2, UserRoundPlus } from 'lucide-react';
+import { Files, FileText, Undo2, UserRoundPlus } from 'lucide-react';
 import { Button, Card, Empty, fmtDateTime, useAction } from '@hub';
 import { useSelecao } from './shared.jsx';
+import { avisoPacote, baixarPacote } from './pacote.js';
 
 const pdfUrl = (id) => `/api/m/equipamentos/termos/${id}/pdf`;
 
@@ -40,6 +41,7 @@ export default function PainelLider({ api, liderId, versao, onMudou }) {
   useEffect(() => { if (p) load(); }, [versao]);
 
   const gerar = async (auditorId) => { if (await run(() => api.post('/termos', { lider_id: liderId, auditor_id: auditorId }), (t) => `Termo ${t.numero} gerado para ${t.nome}`)) load(); };
+  const todos = async () => { if (await run(() => baixarPacote(api, { lider_id: liderId }), avisoPacote)) load(); };
   const vincular = async (lista, auditorId) => {
     const ok = await run(() => api.post('/painel/vincular', { ids: lista, auditor_id: auditorId }),
       (r) => (r.termos.length ? `Termo ${r.termos[0].numero} gerado para ${r.termos[0].nome}` : 'Equipamento de volta com você'));
@@ -99,6 +101,10 @@ export default function PainelLider({ api, liderId, versao, onMudou }) {
           </div>
         ))}
       </section>
+
+      {(p.comigo.itens.length > 0 || p.auditores.some((a) => a.itens.length)) && (
+        <Button className="btn-sm" onClick={todos} disabled={busy}><Files size={14} /> Gerar todos os termos (PDF)</Button>
+      )}
 
       {p.termos.length > 0 && (
         <details>

@@ -3,7 +3,7 @@
 //  - auditor = pessoa do banco da Contratação (equipamentos_itens.auditor_id)
 //  - "com o líder" = em uso, sem auditor e sem outro nome no campo colaborador
 const EM_USO = "status IN ('em_uso','devolucao_pendente')";
-const COLS = 'id, tipo, modelo, patrimonio, serie, hostname, so, mac, datto, headset, kit, colaborador, auditor_id, status';
+const COLS = 'id, tipo, modelo, patrimonio, serie, hostname, so, mac, datto, headset, kit, colaborador, auditor_id, status, solicitacao_id';
 const igual = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 const comLider = (e, lider) => !e.auditor_id && (!e.colaborador || igual(e.colaborador, lider.name));
 const numeros = (v) => v.map(Number).filter(Number.isInteger).join(',') || '0';
@@ -69,6 +69,36 @@ export function criarVinculos({ auditoresDoLider }) {
       VALUES (?, ?, ?, ?::text::jsonb, ?, ?, ?) RETURNING id`, liderId, auditorId, dados.pessoa.nome, chave, chave, user.id, user.name);
     return resumo(await t.get(`UPDATE equipamentos_termos SET numero = 'TR-' || lpad(id::text, 4, '0') WHERE id = ?
       RETURNING id, numero, nome, created_at`, novo.id));
+  }
+
+  /** Termos de todos que estão com equipamento do líder (ou só dos que têm item daquele pedido): um por pessoa. */
+  async function emitirTodos(t, liderId, user, solicitacaoId = null) {
+    const lider = await conta(t, liderId);
+    if (!lider) return { termos: [], sem_vinculo: 0 };
+    const itens = (await doLider(t, liderId)).filter((e) => !solicitacaoId || e.solicitacao_id === solicitacaoId);
+    const pessoas = [...(itens.some((e) => comLider(e, lider)) ? [null] : []), ...new Set(itens.map((e) => e.auditor_id).filter(Boolean))];
+    const termos = [];
+    for (const auditorId of pessoas) {
+      const x = await emitir(t, liderId, auditorId, user);
+      if (x) termos.push(x);
+    }
+    return { termos, sem_vinculo: itens.filter((e) => !e.auditor_id && !comLider(e, lider)).length };
+  }
+
+  /** Equipamentos de um pedido do líder, com quem está cada um e os termos em dia dessas pessoas. */
+  async function doPedido(t, liderId, solicitacaoId) {
+    const p = await painel(t, liderId);
+    const itens = await t.all(`SELECT ${COLS} FROM equipamentos_itens WHERE solicitacao_id = ? AND solicitante_id = ? ORDER BY tipo, patrimonio`, solicitacaoId, liderId);
+    const meus = new Set(p.comigo.itens.map((e) => e.id));
+    const tem = (lista) => lista.some((e) => e.solicitacao_id === solicitacaoId);
+    return {
+      itens: itens.map((e) => ({ ...e, com_lider: meus.has(e.id) })),
+      disponiveis: p.disponiveis,
+      pessoas: [
+        ...(tem(p.comigo.itens) ? [{ auditor_id: null, nome: p.lider.nome, qtd: p.comigo.itens.length, termo: p.comigo.termo }] : []),
+        ...p.auditores.filter((a) => tem(a.itens)).map((a) => ({ auditor_id: a.id, nome: a.nome, qtd: a.itens.length, termo: a.termo })),
+      ],
+    };
   }
 
   /** Líder identificado pelo nome do responsável: um líder da hierarquia, ou o único líder desse auditor. */
@@ -148,5 +178,5 @@ export function criarVinculos({ auditoresDoLider }) {
     };
   }
 
-  return { lideres, auditoresDisponiveis, emitir, sincronizar, painel };
+  return { lideres, auditoresDisponiveis, emitir, emitirTodos, sincronizar, painel, doPedido };
 }

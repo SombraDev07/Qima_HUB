@@ -97,10 +97,10 @@ export function UsuarioModal({ titulo, aviso, ok, comPeriodo = true, projetos, c
 }
 
 /** Formulário de solicitação (nova ou edição de rascunho). */
-export function PedidoModal({ cfg, inicial, onClose, onSalvar }) {
+export function PedidoModal({ cfg, inicial, semColaborador, onClose, onSalvar }) {
   const [f, setF] = useState(() => ({
     projeto: inicial?.projeto || '', base: inicial?.base || cfg.bases[0], retirada: inicial?.retirada || '', devolucao: inicial?.devolucao || '',
-    obs: inicial?.obs || '', colaborador: inicial?.colaborador || '', cpf: inicial?.cpf || '',
+    obs: inicial?.obs || '', colaborador: (!semColaborador && inicial?.colaborador) || '', cpf: (!semColaborador && inicial?.cpf) || '',
     itens: inicial?.itens?.length ? inicial.itens.map((i) => ({ ...i })) : [{ tipo: cfg.tipos[0], qtd: 1, motivo: 'Novo' }],
   }));
   const [run, busy] = useAction();
@@ -115,12 +115,17 @@ export function PedidoModal({ cfg, inicial, onClose, onSalvar }) {
         <Field label="Base de entrega"><select value={f.base} onChange={set('base')}>{cfg.bases.map((b) => <option key={b}>{b}</option>)}</select></Field>
         <Field label="Data de retirada"><input type="date" value={f.retirada || ''} onChange={set('retirada')} /></Field>
         <Field label="Devolução prevista"><input type="date" value={f.devolucao || ''} min={f.retirada || undefined} onChange={set('devolucao')} /></Field>
-        <Field label="Colaborador (opcional)" hint="Pode ser informado depois, em Substituir usuário.">
-          <input value={f.colaborador} onChange={set('colaborador')} placeholder="Nome completo" maxLength={120} list="eq-colab-pedido" />
-          <Colaboradores id="eq-colab-pedido" lista={cfg.colaboradores} />
-        </Field>
-        <Field label="CPF do colaborador (opcional)"><input value={f.cpf || ''} onChange={set('cpf')} placeholder="000.000.000-00" inputMode="numeric" maxLength={14} /></Field>
+        {!semColaborador && (
+          <>
+            <Field label="Colaborador (opcional)" hint="Pode ser informado depois, em Substituir usuário.">
+              <input value={f.colaborador} onChange={set('colaborador')} placeholder="Nome completo" maxLength={120} list="eq-colab-pedido" />
+              <Colaboradores id="eq-colab-pedido" lista={cfg.colaboradores} />
+            </Field>
+            <Field label="CPF do colaborador (opcional)"><input value={f.cpf || ''} onChange={set('cpf')} placeholder="000.000.000-00" inputMode="numeric" maxLength={14} /></Field>
+          </>
+        )}
       </div>
+      {semColaborador && <p className="small muted eq-m0">O pedido fica no seu nome. Depois que o Administrativo enviar os equipamentos, abra o pedido e anexe cada um ao auditor.</p>}
       <div className="eq-label">Itens solicitados</div>
       <div className="eq-itens">
         {f.itens.map((it, i) => (
