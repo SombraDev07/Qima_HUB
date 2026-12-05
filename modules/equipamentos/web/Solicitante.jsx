@@ -114,12 +114,12 @@ function Responsaveis({ api }) {
   const load = () => api.get('/responsaveis').then(setLista);
   useEffect(() => { load(); }, []);
 
-  // um grupo por pessoa; equipamentos sem usuário ficam em linhas próprias
+  // um grupo por pessoa que está com equipamento
   const grupos = useMemo(() => {
     const m = new Map();
     for (const e of lista || []) {
-      const k = e.colaborador ? `p:${e.colaborador}` : `e:${e.id}`;
-      if (!m.has(k)) m.set(k, { k, nome: e.colaborador || '', projeto: e.projeto, superior: e.superior, base: e.base, eqs: [] });
+      const k = `p:${e.colaborador}`;
+      if (!m.has(k)) m.set(k, { k, nome: e.colaborador, projeto: e.projeto, superior: e.superior, base: e.base, eqs: [] });
       m.get(k).eqs.push(e);
     }
     return [...m.values()];
@@ -143,7 +143,7 @@ function Responsaveis({ api }) {
 
   return (
     <>
-      <PageHeader title="Responsáveis pelos equipamentos" subtitle="Equipamentos que saíram dos seus pedidos e estão com cada pessoa." back="/" />
+      <PageHeader title="Responsáveis pelos equipamentos" subtitle="Quem está com equipamento em uso. O que está com você fica em Meus equipamentos." back="/" />
       <div className="eq-filtros">
         <label className="kit-filtro eq-busca"><span>Buscar</span><input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Responsável ou patrimônio" /></label>
         <FiltroSelect label="Tipo" value={tipo} onChange={setTipo} options={cfg?.tipos || []} />
@@ -165,12 +165,13 @@ function Responsaveis({ api }) {
               {vis.map((g) => {
                 const pend = g.eqs.some((e) => e.status === 'devolucao_pendente');
                 const inicio = g.eqs.map((e) => e.inicio).filter(Boolean).sort()[0];
-                const fim = g.eqs.map((e) => e.fim).filter(Boolean).sort().pop();
+                const fim = g.eqs.filter((e) => e.status === 'devolucao_pendente').map((e) => e.fim).filter(Boolean).sort().pop();
+                const emUso = g.eqs.some((e) => e.status === 'em_uso');
                 const lidos = g.eqs.filter((e) => e.leitura_semana).length;
                 return (
                   <tr key={g.k} className={sel.has(g.k) ? 'eq-sel' : ''}>
-                    <td><input type="checkbox" checked={sel.has(g.k)} onChange={() => alternar(g.k)} aria-label={`Selecionar ${g.nome || 'equipamento'}`} /></td>
-                    <td className="cell-strong">{g.nome || <span className="muted">Sem usuário</span>}</td>
+                    <td><input type="checkbox" checked={sel.has(g.k)} onChange={() => alternar(g.k)} aria-label={`Selecionar ${g.nome}`} /></td>
+                    <td className="cell-strong">{g.nome}</td>
                     <td>{dash(g.projeto)}</td><td>{dash(g.superior)}</td><td>{g.base}</td>
                     <td className="small">{g.eqs.map((e) => <div key={e.id}>{e.modelo} ({e.patrimonio})</div>)}</td>
                     <td className="num">{g.eqs.length}</td><td>{fmtDate(inicio)}</td><td>{fmtDate(fim)}</td>
@@ -182,8 +183,8 @@ function Responsaveis({ api }) {
                     </td>
                     <td className="eq-acoes">
                       <Button className="btn-sm" onClick={() => termos([g.k])} disabled={busy}><FileText size={13} /> Gerar termo</Button>
-                      <Button variant="outline" className="btn-sm" onClick={() => setUsuario({ ids: idsDe([g.k]), titulo: g.nome ? 'Substituir usuário' : 'Adicionar usuário' })}>{g.nome ? 'Substituir' : 'Adicionar usuário'}</Button>
-                      <Button variant="outline" className="btn-sm" onClick={() => devolver([g.k])} disabled={pend || busy}>Devolver</Button>
+                      <Button variant="outline" className="btn-sm" onClick={() => setUsuario({ ids: idsDe([g.k]), titulo: 'Substituir usuário' })} disabled={!emUso || busy}>Substituir</Button>
+                      <Button variant="outline" className="btn-sm" onClick={() => devolver([g.k])} disabled={!emUso || busy}>Devolver</Button>
                     </td>
                   </tr>
                 );

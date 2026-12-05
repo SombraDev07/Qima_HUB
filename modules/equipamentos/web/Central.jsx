@@ -224,7 +224,12 @@ function DetalheSolicitacao({ api, id, onClose, onMudou }) {
     if (await run(() => api.post(`/central/solicitacoes/${id}/enviar`), 'Equipamentos enviados')) { onMudou(); onClose(); }
   };
   const devolucao = async () => {
-    if (!await confirmar({ titulo: `Confirmar devolução de ${s.codigo}?`, mensagem: 'Os equipamentos voltam para o estoque.', confirmar: 'Confirmar devolução' })) return;
+    const todos = s.blocos.flatMap((b) => b.anexados);
+    const pedidos = todos.filter((e) => e.status === 'devolucao_pendente');
+    const mensagem = pedidos.length
+      ? `Volta(m) para o estoque: ${pedidos.map((e) => e.patrimonio).join(', ')}.${pedidos.length < todos.length ? ' Os demais continuam em uso.' : ''}`
+      : 'Todos os equipamentos desta solicitação voltam para o estoque.';
+    if (!await confirmar({ titulo: `Confirmar devolução de ${s.codigo}?`, mensagem, confirmar: 'Confirmar devolução' })) return;
     if (await run(() => api.post(`/central/solicitacoes/${id}/devolucao`), 'Devolução confirmada')) { onMudou(); onClose(); }
   };
 
@@ -243,7 +248,7 @@ function DetalheSolicitacao({ api, id, onClose, onMudou }) {
             <div key={b.tipo} className="eq-bloco">
               <div className="eq-bloco-top"><b>{b.tipo}</b><span className={`eq-st eq-st-${b.anexados.length >= b.qtd ? 'verde' : 'laranja'}`}>{b.anexados.length}/{b.qtd} anexados</span></div>
               {b.anexados.map((e) => (
-                <div key={e.id} className="eq-anexo"><span>{e.modelo} · {e.patrimonio} <span className="muted small">({e.base})</span></span>
+                <div key={e.id} className="eq-anexo"><span>{e.modelo} · {e.patrimonio} <span className="muted small">({e.base})</span>{e.status === 'devolucao_pendente' && <> <Status s={e.status} label="Devolução pendente" /></>}</span>
                   {aberta && <button className="icon-btn" onClick={() => desanexar(e.id)} aria-label="Remover equipamento" title="Remover"><X size={16} /></button>}
                 </div>
               ))}

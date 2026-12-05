@@ -96,6 +96,21 @@ export default {
         acao, detalhe || null, user?.name || 'Sistema')
       : null);
 
+    const brData = (d) => (d ? new Date(d).toISOString().slice(0, 10).split('-').reverse().join('/') : '');
+    /** Quem está com cada equipamento agora (ler antes de mudar o responsável). */
+    const quemEsta = (t, idsEq) => t.all(`SELECT id, colaborador, inicio, fim, status FROM equipamentos_itens WHERE id IN (${lista(idsEq)})`);
+    /** Fecha no histórico o período de quem saiu: o fim é o dia da troca ou do pedido de devolução. */
+    async function fecharPeriodo(t, antes, acao, depois, ate, user) {
+      for (const e of antes) {
+        const fim = e.status === 'devolucao_pendente' && e.fim ? e.fim : ate;
+        const quem = e.colaborador ? `${e.colaborador}${e.inicio ? ` (de ${brData(e.inicio)} a ${brData(fim)})` : ''}` : 'Sem usuário';
+        await historico(t, [e.id], acao, `${quem} → ${depois}`, user);
+      }
+    }
+    /** O superior não é preenchido à mão: é o líder responsável pelo equipamento. */
+    const superiorDoLider = (t, idsEq) => t.run(`UPDATE equipamentos_itens e SET superior = u.name FROM users u
+      WHERE u.id = e.solicitante_id AND e.id IN (${lista(idsEq)})`);
+
     /** Solicitações pendentes voltam a "enviado" ou "reservado" conforme os equipamentos anexados. */
     const reavaliar = (t, solIds) => (ids(solIds).length ? t.run(`
       UPDATE equipamentos_solicitacoes s SET updated_at = now(), status = CASE WHEN EXISTS (
@@ -109,6 +124,20 @@ export default {
       UPDATE equipamentos_solicitacoes s SET status = 'devolvido', updated_at = now()
       WHERE s.id IN (${lista(solIds)}) AND s.status IN ('em_uso','devolucao_pendente')
         AND NOT EXISTS (SELECT 1 FROM equipamentos_itens e WHERE e.solicitacao_id = s.id)`) : null);
+
+    /** Confirmada a devolução de parte do pedido, o restante continua em uso. */
+    const retomarEmUso = (t, solIds) => (ids(solIds).length ? t.run(`
+      UPDATE equipamentos_solicitacoes s SET status = 'em_uso', updated_at = now()
+      WHERE s.id IN (${lista(solIds)}) AND s.status = 'devolucao_pendente'
+        AND NOT EXISTS (SELECT 1 FROM equipamentos_itens e WHERE e.solicitacao_id = s.id AND e.status = 'devolucao_pendente')`) : null);
+
+    /** Aviso ao Administrativo com o que precisa ser conferido. */
+    async function avisarDevolucao(t, req, idsEq) {
+      const eqs = await t.all(`SELECT patrimonio, tipo, modelo, colaborador FROM equipamentos_itens WHERE id IN (${lista(idsEq)}) ORDER BY patrimonio`);
+      const linhas = eqs.map((e) => `<li><b>${esc(e.patrimonio)}</b> · ${esc(e.tipo)} ${esc(e.modelo)} · com ${esc(e.colaborador || req.user.name)}</li>`).join('');
+      await paraCentral(t, `Devolução pedida (${eqs.length} equipamento(s))`,
+        `<p>${esc(req.user.name)} pediu a devolução de:</p><ul>${linhas}</ul><p>Confirme em Equipamentos quando receber: o item volta para o estoque.</p>`);
+    }
 
     const getSolicitacao = async (t, id, lock = false) => {
       const s = await t.get(`${SOLIC} WHERE s.id = ?${lock ? ' FOR UPDATE OF s' : ''}`, Number(id) || 0);
@@ -146,9 +175,7 @@ export default {
     function lerResponsavel(b) {
       const nome = txt(b.nome, 120);
       if (!nome) throw new RuleError('Informe o responsável.');
-      const inicio = dataOuNula(b.inicio) || hoje(), fim = dataOuNula(b.fim);
-      if (fim && fim < inicio) throw new RuleError('A data de fim não pode ser antes do início.');
-      return { nome, projeto: txt(b.projeto, 80), superior: txt(b.superior, 80), inicio, fim };
+      return { nome, projeto: txt(b.projeto, 80), inicio: dataOuNula(b.inicio) || hoje() };
     }
 
     // ------------------------------------------------------------ configuração
@@ -230,9 +257,11 @@ export default {
       const rows = await t.all(`UPDATE equipamentos_solicitacoes SET colaborador = ?, cpf = ?, updated_at = now()
         WHERE solicitante_id = ? AND status <> 'devolvido' AND id IN (${lista(so)}) RETURNING id`, nome, cpf, req.user.id);
       if (!rows.length) throw new RuleError('Solicitação não encontrada', 404);
-      const afetados = await t.all(`UPDATE equipamentos_itens SET colaborador = ?, updated_at = now()
-        WHERE solicitacao_id IN (${lista(rows.map((x) => x.id))}) AND status IN ('em_uso','devolucao_pendente') RETURNING id`, nome);
-      await historico(t, afetados.map((x) => x.id), 'Responsável substituído', `Novo responsável: ${nome}`, req.user);
+      const antes = await t.all(`SELECT id, colaborador, inicio, fim, status FROM equipamentos_itens
+        WHERE solicitacao_id IN (${lista(rows.map((x) => x.id))}) AND status IN ('em_uso','devolucao_pendente')`);
+      const afetados = await t.all(`UPDATE equipamentos_itens SET colaborador = ?, inicio = ?, updated_at = now()
+        WHERE id IN (${lista(antes.map((x) => x.id))}) RETURNING id`, nome, hoje());
+      await fecharPeriodo(t, antes, 'Responsável substituído', nome, hoje(), req.user);
       const termos = await vinc.sincronizar(t, afetados.map((x) => x.id), req.user);
       return { alteradas: rows.length, termos };
     }));
@@ -243,21 +272,23 @@ export default {
       const rows = await t.all(`UPDATE equipamentos_solicitacoes SET status = 'devolucao_pendente', updated_at = now()
         WHERE solicitante_id = ? AND status = 'em_uso' AND id IN (${lista(so)}) RETURNING id, codigo`, req.user.id);
       if (!rows.length) throw new RuleError('Nenhuma das solicitações está em uso.');
-      const afetados = await t.all(`UPDATE equipamentos_itens SET status = 'devolucao_pendente', updated_at = now()
-        WHERE solicitacao_id IN (${lista(rows.map((x) => x.id))}) AND status = 'em_uso' RETURNING id`);
+      const afetados = await t.all(`UPDATE equipamentos_itens SET status = 'devolucao_pendente', fim = ?, updated_at = now()
+        WHERE solicitacao_id IN (${lista(rows.map((x) => x.id))}) AND status = 'em_uso' RETURNING id`, hoje());
       await historico(t, afetados.map((x) => x.id), 'Devolução solicitada', `Pedida por ${req.user.name}`, req.user);
-      await paraCentral(t, `Devolução pedida (${rows.length})`, `<p>${esc(req.user.name)} pediu a devolução de: ${rows.map((x) => `<b>${esc(x.codigo)}</b>`).join(', ')}.</p>`);
+      await avisarDevolucao(t, req, afetados.map((x) => x.id));
       return { devolucoes: rows.length };
     }));
 
-    // ---- responsáveis: equipamentos que estão com pessoas, dos pedidos deste solicitante
+    // ---- responsáveis: só quem está com equipamento (o que está com o próprio líder fica em "Meus equipamentos")
     // leitura_semana: quando o colaborador confirmou (pelo líder) que o equipamento segue com ele, nesta semana
     r.get('/responsaveis', sol, ler(async (req) => (await db.all(`SELECT ${EQ_COLS}, leitura_semana FROM (
         SELECT e.*, lu.confirmado_em AS leitura_semana
         FROM equipamentos_itens e
         LEFT JOIN equipamentos_leituras lu ON lu.equipamento_id = e.id AND lu.semana_inicio = ?
-        WHERE e.solicitante_id = ? AND e.status IN ('em_uso','devolucao_pendente')
-      ) x ORDER BY colaborador, tipo, id LIMIT 2000`, domingoDaSemana(hoje()), req.user.id)).map(eq)));
+        WHERE e.solicitante_id = ? AND e.status IN ('em_uso','devolucao_pendente') AND btrim(COALESCE(e.colaborador, '')) <> ''
+          AND (e.auditor_id IS NOT NULL OR lower(btrim(e.colaborador)) <> lower(btrim(?)))
+      ) x ORDER BY colaborador, tipo, id LIMIT 2000`, domingoDaSemana(hoje()), req.user.id, req.user.name))
+      .map((e) => eq({ ...e, superior: e.superior || req.user.name }))));
 
     // confirma, nesta semana, que o equipamento segue com o colaborador (líder registra pelo Painel do líder, em Frotas)
     r.post('/responsaveis/leitura', sol, h(async (req, t) => {
@@ -280,11 +311,11 @@ export default {
       const so = ids(req.body?.ids);
       if (!so.length) throw new RuleError('Selecione os equipamentos.');
       const d = lerResponsavel(req.body || {});
-      const alvo = await meusEquip(t, req, so);
-      if (!alvo.length) throw new RuleError('Equipamento não encontrado', 404);
-      await t.run(`UPDATE equipamentos_itens SET colaborador = ?, projeto = COALESCE(?, projeto), superior = COALESCE(?, superior), inicio = ?, fim = ?, updated_at = now()
-        WHERE id IN (${lista(alvo.map((x) => x.id))})`, d.nome, d.projeto, d.superior, d.inicio, d.fim);
-      await historico(t, alvo.map((x) => x.id), 'Responsável substituído', `Novo responsável: ${d.nome}`, req.user);
+      const alvo = (await meusEquip(t, req, so)).filter((e) => e.status === 'em_uso');
+      if (!alvo.length) throw new RuleError('Nenhum equipamento em uso selecionado.');
+      await t.run(`UPDATE equipamentos_itens SET colaborador = ?, projeto = COALESCE(?, projeto), superior = ?, inicio = ?, fim = NULL, updated_at = now()
+        WHERE id IN (${lista(alvo.map((x) => x.id))})`, d.nome, d.projeto, req.user.name, d.inicio);
+      await fecharPeriodo(t, alvo, 'Responsável substituído', d.nome, d.inicio, req.user);
       const termos = await vinc.sincronizar(t, alvo.map((x) => x.id), req.user);
       return { alterados: alvo.length, termos };
     }));
@@ -292,13 +323,13 @@ export default {
     r.post('/responsaveis/devolver', sol, h(async (req, t) => {
       const so = ids(req.body?.ids);
       if (!so.length) throw new RuleError('Selecione os equipamentos.');
-      const rows = await t.all(`UPDATE equipamentos_itens SET status = 'devolucao_pendente', updated_at = now()
-        WHERE solicitante_id = ? AND status = 'em_uso' AND id IN (${lista(so)}) RETURNING id, solicitacao_id`, req.user.id);
+      const rows = await t.all(`UPDATE equipamentos_itens SET status = 'devolucao_pendente', fim = ?, updated_at = now()
+        WHERE solicitante_id = ? AND status = 'em_uso' AND id IN (${lista(so)}) RETURNING id, solicitacao_id`, hoje(), req.user.id);
       if (!rows.length) throw new RuleError('Nenhum equipamento em uso para devolver.');
       const sols = [...new Set(rows.map((x) => x.solicitacao_id).filter(Boolean))];
       if (sols.length) await t.run(`UPDATE equipamentos_solicitacoes SET status = 'devolucao_pendente', updated_at = now() WHERE status = 'em_uso' AND id IN (${lista(sols)})`);
       await historico(t, rows.map((x) => x.id), 'Devolução solicitada', `Pedida por ${req.user.name}`, req.user);
-      await paraCentral(t, `Devolução pedida (${rows.length} equipamento(s))`, `<p>${esc(req.user.name)} pediu a devolução de ${rows.length} equipamento(s).</p>`);
+      await avisarDevolucao(t, req, rows.map((x) => x.id));
       return { devolucoes: rows.length };
     }));
 
@@ -314,7 +345,7 @@ export default {
         const porTipo = {};
         lst.forEach((e) => { porTipo[e.tipo] = (porTipo[e.tipo] || 0) + 1; });
         await criarRascunho(t, req.user, {
-          colaborador: nome || null, cpf: null, projeto: lst[0].projeto || 'Sem projeto', base: lst[0].base, retirada: hoje(), devolucao: lst[0].fim || null,
+          colaborador: nome || null, cpf: null, projeto: lst[0].projeto || 'Sem projeto', base: lst[0].base, retirada: hoje(), devolucao: null,
           obs: 'Troca de equipamentos', itens: Object.entries(porTipo).map(([tipo, qtd]) => ({ tipo, qtd, motivo: 'Troca' })),
         });
       }
@@ -330,7 +361,7 @@ export default {
      */
     async function vincularMeus(t, req, so, auditorId, nome = null) {
       if (!so.length) throw new RuleError('Selecione os equipamentos.');
-      const alvo = await t.all(`SELECT id, patrimonio FROM equipamentos_itens WHERE solicitante_id = ? AND status = 'em_uso' AND id IN (${lista(so)}) FOR UPDATE`, req.user.id);
+      const alvo = await t.all(`SELECT id, patrimonio, colaborador, inicio, fim, status FROM equipamentos_itens WHERE solicitante_id = ? AND status = 'em_uso' AND id IN (${lista(so)}) FOR UPDATE`, req.user.id);
       if (!alvo.length) throw new RuleError('Nenhum equipamento em uso selecionado.');
       const alvoIds = alvo.map((x) => x.id);
       const patrimonios = alvo.map((x) => x.patrimonio).join(', ');
@@ -343,20 +374,20 @@ export default {
         if (!ja) throw new RuleError('Essa pessoa não está entre os seus responsáveis.', 403);
         await t.run(`UPDATE equipamentos_itens SET colaborador = ?, auditor_id = NULL, superior = ?, inicio = ?, updated_at = now() WHERE id IN (${lista(alvoIds)})`,
           ja.colaborador, req.user.name, hoje());
-        await historico(t, alvoIds, 'Responsável substituído', `${req.user.name} → ${ja.colaborador}`, req.user);
+        await fecharPeriodo(t, alvo, 'Responsável substituído', ja.colaborador, hoje(), req.user);
         const termo = await vinc.emitir(t, req.user.id, null, req.user, ja.colaborador);
         return { alterados: alvo.length, patrimonios, termos: termo ? [termo] : [] };
       }
       if (!auditorId) {
         await t.run(`UPDATE equipamentos_itens SET colaborador = ?, auditor_id = NULL, inicio = ?, updated_at = now() WHERE id IN (${lista(alvoIds)})`, req.user.name, hoje());
-        await historico(t, alvoIds, 'Voltou para o líder', `Com ${req.user.name}`, req.user);
+        await fecharPeriodo(t, alvo, 'Voltou para o líder', req.user.name, hoje(), req.user);
         return { alterados: alvo.length, patrimonios, termos: [] };
       }
       const auditor = (await vinc.auditoresDisponiveis(t, req.user.id)).find((a) => a.id === auditorId);
       if (!auditor) throw new RuleError('Esse auditor não está disponível para você.', 403);
       await t.run(`UPDATE equipamentos_itens SET colaborador = ?, auditor_id = ?, superior = ?, inicio = ?, updated_at = now() WHERE id IN (${lista(alvoIds)})`,
         auditor.nome, auditor.id, req.user.name, hoje());
-      await historico(t, alvoIds, 'Passado a auditor', `${req.user.name} → ${auditor.nome}`, req.user);
+      await fecharPeriodo(t, alvo, 'Passado a auditor', auditor.nome, hoje(), req.user);
       const termo = await vinc.emitir(t, req.user.id, auditor.id, req.user);
       return { alterados: alvo.length, patrimonios, termos: termo ? [termo] : [] };
     }
@@ -538,28 +569,32 @@ export default {
       if (!so.length) throw new RuleError('Selecione os equipamentos.');
       const d = lerResponsavel(req.body || {});
       const substituir = !!req.body?.substituir;
-      const alvo = await t.all(`SELECT id FROM equipamentos_itens WHERE id IN (${lista(so)}) AND ${substituir ? "status IN ('em_uso','devolucao_pendente')" : "status = 'estoque'"} FOR UPDATE`);
+      const alvo = await t.all(`SELECT id, colaborador, inicio, fim, status, solicitacao_id FROM equipamentos_itens WHERE id IN (${lista(so)}) AND ${substituir ? "status IN ('em_uso','devolucao_pendente')" : "status = 'estoque'"} FOR UPDATE`);
       if (!alvo.length) throw new RuleError(substituir ? 'Nenhum dos equipamentos tem usuário para substituir.' : 'Selecione equipamentos em estoque (sem usuário).');
       const alvoIds = alvo.map((x) => x.id);
-      await t.run(`UPDATE equipamentos_itens SET colaborador = ?, projeto = ?, superior = ?, inicio = ?, fim = ?, status = 'em_uso', updated_at = now()
-        WHERE id IN (${lista(alvoIds)})`, d.nome, d.projeto, d.superior, d.inicio, d.fim);
-      await historico(t, alvoIds, substituir ? 'Usuário substituído' : 'Usuário adicionado', `Responsável: ${d.nome}${d.projeto ? ` · ${d.projeto}` : ''}`, req.user);
+      await t.run(`UPDATE equipamentos_itens SET colaborador = ?, projeto = ?, inicio = ?, fim = NULL, status = 'em_uso', updated_at = now()
+        WHERE id IN (${lista(alvoIds)})`, d.nome, d.projeto, d.inicio);
+      if (substituir) await fecharPeriodo(t, alvo, 'Usuário substituído', d.nome, d.inicio, req.user);
+      else await historico(t, alvoIds, 'Usuário adicionado', `Responsável: ${d.nome}${d.projeto ? ` · ${d.projeto}` : ''}`, req.user);
+      await retomarEmUso(t, alvo.map((x) => x.solicitacao_id).filter(Boolean));
       const liderId = Number(req.body?.lider_id) || 0;
       if (liderId) await trocarLider(t, alvoIds, liderId, req.user);
       const termos = await vinc.sincronizar(t, alvoIds, req.user);
+      await superiorDoLider(t, alvoIds);
       return { alterados: alvo.length, ignorados: so.length - alvo.length, termos };
     }));
 
     // confirma a devolução: o equipamento volta para o estoque e o histórico fica
     async function devolverEquipamentos(t, so, user) {
-      const alvo = await t.all(`SELECT id, patrimonio, solicitacao_id, colaborador FROM equipamentos_itens WHERE id IN (${lista(so)}) AND status IN ('em_uso','devolucao_pendente') FOR UPDATE`);
+      const alvo = await t.all(`SELECT id, patrimonio, solicitacao_id, colaborador, inicio, fim, status FROM equipamentos_itens WHERE id IN (${lista(so)}) AND status IN ('em_uso','devolucao_pendente') FOR UPDATE`);
       if (!alvo.length) throw new RuleError('Nenhum equipamento com usuário selecionado.');
       const sols = [...new Set(alvo.map((x) => x.solicitacao_id).filter(Boolean))];
-      await historico(t, alvo.map((x) => x.id), 'Devolução confirmada', 'Voltou para o estoque', user);
+      await fecharPeriodo(t, alvo, 'Devolução confirmada', 'estoque', hoje(), user);
       const patrimonios = alvo.map((x) => x.patrimonio).join(', ');
       await t.run(`UPDATE equipamentos_itens SET status = 'estoque', colaborador = NULL, projeto = NULL, superior = NULL, inicio = NULL, fim = NULL,
         auditor_id = NULL, solicitacao_id = NULL, solicitante_id = NULL, updated_at = now() WHERE id IN (${lista(alvo.map((x) => x.id))})`);
       await fecharDevolvidas(t, sols);
+      await retomarEmUso(t, sols);
       return { devolvidos: alvo.length, patrimonios };
     }
     /** Confirma e anota os patrimônios para o registro de atividade. */
@@ -652,21 +687,23 @@ export default {
       await reavaliar(t, [s.id]);
       const atual = await getSolicitacao(t, s.id);
       if (atual.status !== 'reservado') throw new RuleError('Anexe todos os equipamentos antes de enviar.');
-      const enviados = await t.all(`UPDATE equipamentos_itens SET status = 'em_uso', colaborador = ?, projeto = ?, inicio = ?, fim = ?, updated_at = now()
-        WHERE solicitacao_id = ? AND status = 'reservado' RETURNING id`, s.colaborador, s.projeto, hoje(), s.devolucao, s.id);
+      const enviados = await t.all(`UPDATE equipamentos_itens SET status = 'em_uso', colaborador = ?, projeto = ?, inicio = ?, fim = NULL, updated_at = now()
+        WHERE solicitacao_id = ? AND status = 'reservado' RETURNING id`, s.colaborador, s.projeto, hoje(), s.id);
       await t.run("UPDATE equipamentos_solicitacoes SET status = 'em_uso', updated_at = now() WHERE id = ?", s.id);
       await historico(t, enviados.map((x) => x.id), 'Enviado ao colaborador', `${s.codigo}${s.colaborador ? ` · ${s.colaborador}` : ''}`, req.user);
       const termos = await vinc.sincronizar(t, enviados.map((x) => x.id), req.user);
+      await superiorDoLider(t, enviados.map((x) => x.id));
       await notify(s.solicitante_email, `QIMA Equipamentos · ${s.codigo} enviada`,
         mail(`<p>Os equipamentos da solicitação <b>${esc(s.codigo)}</b> foram enviados${s.colaborador ? ` para <b>${esc(s.colaborador)}</b>` : ''}.</p>`), t);
       return { enviados: enviados.length, termos };
     }));
 
-    // confirma a devolução de todos os equipamentos de uma solicitação
+    // confirma a devolução de uma solicitação: só o que foi pedido de volta; sem pedido, todos os equipamentos dela
     r.post('/central/solicitacoes/:id/devolucao', cen, h(async (req, t) => {
       const s = await getSolicitacao(t, req.params.id, true);
-      const eqs = await t.all('SELECT id FROM equipamentos_itens WHERE solicitacao_id = ?', s.id);
-      return confirmarDevolucao(req, t, eqs.map((x) => x.id));
+      const eqs = await t.all('SELECT id, status FROM equipamentos_itens WHERE solicitacao_id = ?', s.id);
+      const pedidos = eqs.filter((x) => x.status === 'devolucao_pendente');
+      return confirmarDevolucao(req, t, (pedidos.length ? pedidos : eqs).map((x) => x.id));
     }));
   },
 };
