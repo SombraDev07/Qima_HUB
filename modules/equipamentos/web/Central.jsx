@@ -24,7 +24,7 @@ function TermosModal({ api, lideres, onClose }) {
       <Field label="Líder">
         <select value={lider} onChange={(e) => setLider(e.target.value)} autoFocus>
           <option value="">{lideres.length ? 'Selecione o líder…' : 'Nenhum líder cadastrado (Administração › Hierarquia)'}</option>
-          {lideres.map((l) => <option key={l.id} value={l.id}>{l.nome}</option>)}
+          {lideres.map((l) => <option key={l.id} value={l.id}>{l.nome}{l.na_hierarquia ? '' : ' (fora da Hierarquia)'}</option>)}
         </select>
       </Field>
       {lider && <PainelLider api={api} liderId={Number(lider)} />}

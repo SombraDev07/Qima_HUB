@@ -84,7 +84,7 @@ export function UsuarioModal({ titulo, aviso, ok, comPeriodo = true, projetos, c
           <Field label="Líder responsável" hint="Em branco: mantém o atual ou identifica pelo nome na Hierarquia.">
             <select value={f.lider_id} onChange={set('lider_id')}>
               <option value="">Selecione…</option>
-              {lideres.map((l) => <option key={l.id} value={l.id}>{l.nome}</option>)}
+              {lideres.map((l) => <option key={l.id} value={l.id}>{l.nome}{l.na_hierarquia ? '' : ' (fora da Hierarquia)'}</option>)}
             </select>
           </Field>
         )}

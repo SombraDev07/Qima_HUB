@@ -74,7 +74,7 @@ export default function PainelLider({ api, liderId, versao, onMudou }) {
       {meu && passaveis.length > 0 && (
         <div className="eq-passar">
           <select value={auditor} onChange={(e) => setAuditor(e.target.value)} aria-label="Auditor">
-            <option value="">{p.disponiveis.length ? 'Escolha o auditor…' : 'Nenhum auditor vinculado a você'}</option>
+            <option value="">{p.disponiveis.length ? 'Escolha o auditor…' : 'Nenhum auditor na Hierarquia'}</option>
             {p.disponiveis.map((a) => <option key={a.id} value={a.id}>{[a.nome, a.funcao, a.cidade].filter(Boolean).join(' · ')}</option>)}
           </select>
           <Button className="btn-sm" disabled={busy || !auditor || !marcados.length} onClick={() => vincular(marcados, Number(auditor))}>
@@ -85,17 +85,17 @@ export default function PainelLider({ api, liderId, versao, onMudou }) {
 
       <section>
         <div className="eq-ps-top"><h3>Com auditores ({p.auditores.reduce((n, a) => n + a.itens.length, 0)})</h3></div>
-        {!p.auditores.length && <p className="small muted eq-m0">Nenhum equipamento passado a auditores.</p>}
+        {!p.auditores.length && <p className="small muted eq-m0">Nenhum auditor vinculado {meu ? 'a você' : 'a este líder'} em Administração › Hierarquia.</p>}
         {p.auditores.map((a) => (
           <div key={a.id} className="eq-aud">
-            <div className="eq-ps-top"><b>{a.nome}</b><Termo termo={a.termo} gerar={() => gerar(a.id)} busy={busy} /></div>
-            <ul>
+            <div className="eq-ps-top"><b>{a.nome}</b>{a.itens.length ? <Termo termo={a.termo} gerar={() => gerar(a.id)} busy={busy} /> : <span className="small muted">sem equipamentos</span>}</div>
+            {a.itens.length > 0 && <ul>
               {a.itens.map((e) => (
                 <Item key={e.id} e={e}>
                   {meu && e.status === 'em_uso' && <button type="button" className="eq-ico" title="Voltar para mim" aria-label={`Voltar ${e.patrimonio} para mim`} disabled={busy} onClick={() => vincular([e.id], null)}><Undo2 size={14} /></button>}
                 </Item>
               ))}
-            </ul>
+            </ul>}
           </div>
         ))}
       </section>

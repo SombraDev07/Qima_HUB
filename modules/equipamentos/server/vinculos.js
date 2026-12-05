@@ -19,16 +19,16 @@ export function criarVinculos({ auditoresDoLider }) {
   const conta = (t, id) => t.get('SELECT id, name, email FROM users WHERE id = ?', id);
   const doLider = (t, liderId) => t.all(`SELECT ${COLS} FROM equipamentos_itens WHERE solicitante_id = ? AND ${EM_USO} ORDER BY tipo, patrimonio`, liderId);
 
-  /** Líderes que podem ser informados no Administrativo: os da hierarquia e quem já tem equipamento. */
-  const lideres = (t) => t.all(`SELECT u.id, u.name AS nome FROM users u WHERE u.active AND (
+  /** Líderes que podem ser informados no Administrativo: os da Hierarquia e, marcado à parte, quem já tem equipamento sem estar nela. */
+  const lideres = (t) => t.all(`SELECT u.id, u.name AS nome, u.id IN (SELECT user_id FROM hierarquia_lideres) AS na_hierarquia FROM users u WHERE u.active AND (
       u.id IN (SELECT user_id FROM hierarquia_lideres) OR u.id IN (SELECT solicitante_id FROM equipamentos_itens WHERE solicitante_id IS NOT NULL))
-    ORDER BY u.name`);
+    ORDER BY na_hierarquia DESC, u.name`);
 
-  /** Pessoas que o líder pode escolher como auditor (sem hierarquia cadastrada: o banco todo, como no resto do HUB). */
+  /** Auditores do líder em Administração › Hierarquia. Quem não tem auditor cadastrado lá não passa equipamento. */
   async function auditoresDisponiveis(t, liderId) {
     const ids = await auditoresDoLider(liderId, t);
-    const filtro = ids === null ? '' : ` AND id IN (${numeros(ids)})`;
-    return t.all(`SELECT id, nome, funcao, cidade FROM contratacao_banco WHERE NOT demitido${filtro} ORDER BY nome LIMIT 3000`);
+    if (!ids?.length) return [];
+    return t.all(`SELECT id, nome, funcao, cidade FROM contratacao_banco WHERE NOT demitido AND id IN (${numeros(ids)}) ORDER BY nome`);
   }
 
   /** Retrato do termo de uma pessoa hoje; null se ela não estiver com nenhum equipamento. */
@@ -129,17 +129,21 @@ export function criarVinculos({ auditoresDoLider }) {
       const x = dados ? await ultimo(t, liderId, auditorId) : null;
       return x && x.chave === JSON.stringify(dados) ? resumo(x) : null; // só o termo que ainda bate com o que a pessoa tem
     };
+    // todos os auditores da Hierarquia (mesmo sem equipamento) e quem ainda tem equipamento, mesmo que já tenha saído dela
+    const disponiveis = await auditoresDisponiveis(t, liderId);
+    const nomes = new Map(disponiveis.map((a) => [a.id, a.nome]));
+    for (const e of itens) if (e.auditor_id && !nomes.has(e.auditor_id)) nomes.set(e.auditor_id, e.colaborador);
     const auditores = [];
-    for (const id of [...new Set(itens.map((e) => e.auditor_id).filter(Boolean))]) {
+    for (const [id, nome] of nomes) {
       const meus = itens.filter((e) => e.auditor_id === id);
-      auditores.push({ id, nome: meus[0].colaborador, itens: meus, termo: await situacao(id) });
+      auditores.push({ id, nome, itens: meus, termo: meus.length ? await situacao(id) : null });
     }
     return {
       lider: { id: lider.id, nome: lider.name },
       comigo: { itens: itens.filter((e) => comLider(e, lider)), termo: await situacao(null) },
       auditores: auditores.sort((a, b) => String(a.nome).localeCompare(String(b.nome), 'pt-BR')),
       outros: itens.filter((e) => !e.auditor_id && !comLider(e, lider)),
-      disponiveis: await auditoresDisponiveis(t, liderId),
+      disponiveis,
       termos: await t.all('SELECT id, numero, nome, created_at FROM equipamentos_termos WHERE lider_id = ? ORDER BY id DESC LIMIT 20', liderId),
     };
   }
